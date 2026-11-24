@@ -385,3 +385,5 @@ pub export fn gst_segtrap_is_enabled() c.gboolean {
 pub export fn gst_segtrap_set_enabled(enabled: c.gboolean) void {
     segtrap_off = enabled == 0;
 }
+
+pub const std_options: @import("std").Options = .{ .signal_stack_size = null };

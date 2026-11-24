@@ -1,3 +1,5 @@
 comptime {
     _ = @import("fft/api.zig");
 }
+
+pub const std_options: @import("std").Options = .{ .signal_stack_size = null };

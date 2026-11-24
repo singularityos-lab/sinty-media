@@ -11,3 +11,5 @@ comptime {
     _ = @import("pbutils/discoverer.zig");
     _ = @import("pbutils/visualizer.zig");
 }
+
+pub const std_options: @import("std").Options = .{ .signal_stack_size = null };

@@ -39,3 +39,5 @@ comptime {
     _ = @import("gl/x11/display.zig");
     _ = @import("gl/wayland/display.zig");
 }
+
+pub const std_options: @import("std").Options = .{ .signal_stack_size = null };

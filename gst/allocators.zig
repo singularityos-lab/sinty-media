@@ -6,3 +6,5 @@ comptime {
     _ = @import("allocators/udmabuf.zig");
     _ = @import("allocators/drmdumb.zig");
 }
+
+pub const std_options: @import("std").Options = .{ .signal_stack_size = null };

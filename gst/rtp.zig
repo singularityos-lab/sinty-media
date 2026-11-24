@@ -9,3 +9,5 @@ comptime {
     _ = @import("rtp/basedepayload.zig");
     _ = @import("rtp/baseaudiopayload.zig");
 }
+
+pub const std_options: @import("std").Options = .{ .signal_stack_size = null };

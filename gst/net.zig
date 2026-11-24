@@ -4,3 +4,5 @@ comptime {
     _ = @import("net/client.zig");
     _ = @import("net/ptp.zig");
 }
+
+pub const std_options: @import("std").Options = .{ .signal_stack_size = null };

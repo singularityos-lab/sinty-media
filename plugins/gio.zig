@@ -37,3 +37,5 @@ pub export fn gst_plugin_gio_get_desc() *const c.GstPluginDesc {
 pub export fn gst_plugin_gio_register() void {
     _ = c.gst_plugin_register_static(desc.major_version, desc.minor_version, desc.name, desc.description, desc.plugin_init, desc.version, desc.license, desc.source, desc.package, desc.origin);
 }
+
+pub const std_options: @import("std").Options = .{ .signal_stack_size = null };

@@ -16,3 +16,5 @@ comptime {
     _ = @import("base/collectpads.zig");
     _ = @import("base/baseparse.zig");
 }
+
+pub const std_options: @import("std").Options = .{ .signal_stack_size = null };

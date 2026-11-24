@@ -31,3 +31,5 @@ comptime {
     _ = @import("video/vencoder.zig");
     _ = @import("video/vaggregator.zig");
 }
+
+pub const std_options: @import("std").Options = .{ .signal_stack_size = null };
