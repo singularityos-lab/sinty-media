@@ -5,7 +5,10 @@ const c = @cImport({
     @cUndef("_FORTIFY_SOURCE");
     @cDefine("_GNU_SOURCE", "1");
     @cInclude("wl.h");
+    @cInclude("vaenc.h");
 });
+
+const Mode = enum { auto, hardware, software };
 
 const FLAG_KEY: u8 = 1;
 const FLAG_CONFIG: u8 = 2;
@@ -182,6 +185,7 @@ pub fn main(init: std.process.Init) !void {
     var want: []const u8 = "";
     var fps: u64 = 30;
     var gop: u32 = 120;
+    var mode: Mode = .auto;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -192,10 +196,12 @@ pub fn main(init: std.process.Init) !void {
             fps = try std.fmt.parseInt(u64, args[i + 1], 10);
         } else if (std.mem.eql(u8, a, "--gop")) {
             gop = try std.fmt.parseInt(u32, args[i + 1], 10);
+        } else if (std.mem.eql(u8, a, "--encoder")) {
+            mode = std.meta.stringToEnum(Mode, args[i + 1]) orelse die("encoder must be auto, hardware or software", .{});
         } else die("unknown option {s}", .{a});
         i += 1;
     }
-    if (want.len == 0) die("usage: sinty-cast --output NAME [--fps N] [--gop N]", .{});
+    if (want.len == 0) die("usage: sinty-cast --output NAME [--fps N] [--gop N] [--encoder auto|hardware|software]", .{});
     if (fps == 0 or fps > 60) die("frame rate must be 1 to 60", .{});
 
     const display = c.wl_display_connect(null) orelse die("no Wayland display", .{});
@@ -212,6 +218,8 @@ pub fn main(init: std.process.Init) !void {
     if (target == null) die("no output named {s}", .{want});
 
     var enc: ?h264.Encoder = null;
+    var hw: ?*c.struct_va_enc = null;
+    var pending_config = false;
     var y: []u8 = &.{};
     var u: []u8 = &.{};
     var v: []u8 = &.{};
@@ -260,7 +268,9 @@ pub fn main(init: std.process.Init) !void {
             c.wl_shm_pool_destroy(pool);
             _ = c.close(fd);
             if (enc) |*e| e.deinit(alloc);
-            enc = try h264.Encoder.init(alloc, f.w, f.h, gop);
+            enc = null;
+            if (hw) |e| c.va_enc_close(e);
+            hw = null;
             if (y.len != 0) {
                 alloc.free(y);
                 alloc.free(u);
@@ -272,10 +282,27 @@ pub fn main(init: std.process.Init) !void {
             y = try alloc.alloc(u8, @as(usize, f.w) * f.h);
             u = try alloc.alloc(u8, @as(usize, cw) * ch);
             v = try alloc.alloc(u8, @as(usize, cw) * ch);
-            out = try alloc.alloc(u8, enc.?.maxOutput());
-            const hl = enc.?.headers(out);
-            emit(0, FLAG_CONFIG, out[0..hl]);
-            std.debug.print("sinty-cast: {s} {d}x{d} at {d} fps\n", .{ want, f.w, f.h, fps });
+            if (mode != .software) {
+                var why: [160]u8 = undefined;
+                why[0] = 0;
+                hw = c.va_enc_open(f.w, f.h, @intCast(fps), gop, &why, why.len);
+                if (hw == null) {
+                    const reason = std.mem.sliceTo(&why, 0);
+                    if (mode == .hardware) die("no hardware encoder: {s}", .{reason});
+                    std.debug.print("sinty-cast: software encoding, {s}\n", .{reason});
+                }
+            }
+            if (hw) |e| {
+                out = try alloc.alloc(u8, c.va_enc_max_output(e));
+                pending_config = true;
+                std.debug.print("sinty-cast: {s} {d}x{d} at {d} fps, hardware encoding on {s}\n", .{ want, f.w, f.h, fps, std.mem.span(c.va_enc_name(e)) });
+            } else {
+                enc = try h264.Encoder.init(alloc, f.w, f.h, gop);
+                out = try alloc.alloc(u8, enc.?.maxOutput());
+                const hl = enc.?.headers(out);
+                emit(0, FLAG_CONFIG, out[0..hl]);
+                std.debug.print("sinty-cast: {s} {d}x{d} at {d} fps\n", .{ want, f.w, f.h, fps });
+            }
             force_key = true;
         }
         cur = f;
@@ -293,6 +320,33 @@ pub fn main(init: std.process.Init) !void {
         last = monotonicUs();
         convert.bgrxToI420(map, f.stride, f.w, f.h, redFirst(f.format), f.invert, y, u, v);
         const cw = (f.w + 1) / 2;
+        if (hw) |e| {
+            var idr: c_int = 0;
+            const n = c.va_enc_frame(e, y.ptr, f.w, u.ptr, v.ptr, cw, @intFromBool(force_key), out.ptr, out.len, &idr);
+            if (n >= 0) {
+                force_key = false;
+                const coded = out[0..@intCast(n)];
+                if (pending_config) {
+                    var cfg: [512]u8 = undefined;
+                    const cl = h264.parameterSets(coded, &cfg);
+                    if (cl == 0) die("the hardware encoder wrote no parameter sets", .{});
+                    emit(0, FLAG_CONFIG, cfg[0..cl]);
+                    pending_config = false;
+                }
+                emit(last - start, if (idr != 0) FLAG_KEY else 0, coded);
+                continue;
+            }
+            if (mode == .hardware) die("the hardware encoder failed", .{});
+            std.debug.print("sinty-cast: the hardware encoder failed, switching to software encoding\n", .{});
+            c.va_enc_close(e);
+            hw = null;
+            alloc.free(out);
+            enc = try h264.Encoder.init(alloc, f.w, f.h, gop);
+            out = try alloc.alloc(u8, enc.?.maxOutput());
+            const hl = enc.?.headers(out);
+            emit(0, FLAG_CONFIG, out[0..hl]);
+            force_key = true;
+        }
         const res = enc.?.encode(.{
             .y = .{ .data = y.ptr, .stride = f.w },
             .u = .{ .data = u.ptr, .stride = cw },

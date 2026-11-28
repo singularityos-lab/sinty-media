@@ -78,6 +78,43 @@ pub const Plane = struct {
     stride: usize,
 };
 
+pub fn parameterSets(stream: []const u8, out: []u8) usize {
+    var len: usize = 0;
+    var i: usize = 0;
+    var start: ?usize = null;
+    while (i + 3 <= stream.len) {
+        const sc3 = stream[i] == 0 and stream[i + 1] == 0 and stream[i + 2] == 1;
+        if (!sc3) {
+            i += 1;
+            continue;
+        }
+        const begin = if (i > 0 and stream[i - 1] == 0) i - 1 else i;
+        if (start) |s| len = keep(stream[s..begin], out, len);
+        start = begin;
+        i += 3;
+    }
+    if (start) |s| len = keep(stream[s..], out, len);
+    return len;
+}
+
+fn keep(nal: []const u8, out: []u8, len: usize) usize {
+    var hdr: usize = 0;
+    while (hdr < nal.len and nal[hdr] == 0) hdr += 1;
+    if (hdr + 1 >= nal.len) return len;
+    const kind = nal[hdr + 1] & 0x1f;
+    if (kind != 7 and kind != 8) return len;
+    if (len + nal.len > out.len) return len;
+    @memcpy(out[len .. len + nal.len], nal);
+    return len + nal.len;
+}
+
+test "parameter sets are split from a coded frame" {
+    const stream = [_]u8{ 0, 0, 0, 1, 0x09, 0xf0, 0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 1, 0x65, 9, 9 };
+    var out: [32]u8 = undefined;
+    const n = parameterSets(&stream, &out);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3 }, out[0..n]);
+}
+
 pub const Picture = struct {
     y: Plane,
     u: Plane,

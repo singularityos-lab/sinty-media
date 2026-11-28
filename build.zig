@@ -332,6 +332,10 @@ pub fn build(b: *std.Build) void {
         m.addIncludePath(b.path("cast"));
         pkgIncludes(b, m, "wayland-client");
         m.linkSystemLibrary("wayland-client", .{});
+        pkgIncludes(b, m, "libva");
+        m.addCSourceFile(.{ .file = b.path("cast/vaenc.c"), .flags = &.{"-std=gnu11"} });
+        m.linkSystemLibrary("va", .{});
+        m.linkSystemLibrary("va-drm", .{});
         const xml = b.path("protocols/wlr-screencopy-unstable-v1.xml");
         const h = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
         h.addFileArg(xml);
@@ -351,6 +355,14 @@ pub fn build(b: *std.Build) void {
         const ainst = b.addInstallArtifact(audio, .{});
         b.step("cast-audio", "build the audio endpoint for projections").dependOn(&ainst.step);
         b.getInstallStep().dependOn(&ainst.step);
+        const hm = b.createModule(.{ .root_source_file = b.path("cast/hwtest.zig"), .target = target, .optimize = optimize, .link_libc = true });
+        hm.addIncludePath(b.path("cast"));
+        pkgIncludes(b, hm, "libva");
+        hm.addCSourceFile(.{ .file = b.path("cast/vaenc.c"), .flags = &.{"-std=gnu11"} });
+        hm.linkSystemLibrary("va", .{});
+        hm.linkSystemLibrary("va-drm", .{});
+        const hwtest = b.addExecutable(.{ .name = "sinty-cast-hwtest", .root_module = hm, .use_llvm = true });
+        b.step("cast-hwtest", "check the hardware H.264 encoder").dependOn(&b.addInstallArtifact(hwtest, .{}).step);
         const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("cast/h264.zig"), .target = target, .optimize = optimize }) });
         const tc = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("cast/convert.zig"), .target = target, .optimize = optimize }) });
         const ts = b.step("cast-test", "test the output capture encoder");
