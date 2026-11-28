@@ -333,6 +333,13 @@ pub fn build(b: *std.Build) void {
         const inst = b.addInstallArtifact(exe, .{});
         b.step("cast", "build the output capture encoder").dependOn(&inst.step);
         b.getInstallStep().dependOn(&inst.step);
+        const am = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+        am.addCSourceFile(.{ .file = b.path("cast/audio.c"), .flags = &.{"-std=gnu11"} });
+        am.linkSystemLibrary("libpipewire-0.3", .{});
+        const audio = b.addExecutable(.{ .name = "sinty-cast-audio", .root_module = am, .use_llvm = true });
+        const ainst = b.addInstallArtifact(audio, .{});
+        b.step("cast-audio", "build the audio endpoint for projections").dependOn(&ainst.step);
+        b.getInstallStep().dependOn(&ainst.step);
         const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("cast/h264.zig"), .target = target, .optimize = optimize }) });
         const tc = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("cast/convert.zig"), .target = target, .optimize = optimize }) });
         const ts = b.step("cast-test", "test the output capture encoder");
