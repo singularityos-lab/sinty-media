@@ -69,6 +69,15 @@ fn gstModule(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, 
     return mod;
 }
 
+fn pkgIncludes(b: *std.Build, mod: *std.Build.Module, pc: []const u8) void {
+    var code: u8 = 0;
+    const out = b.runAllowFail(&.{ "pkg-config", "--cflags-only-I", pc }, &code, .ignore) catch return;
+    var it = std.mem.tokenizeAny(u8, out, " \n");
+    while (it.next()) |flag| {
+        if (std.mem.startsWith(u8, flag, "-I")) mod.addIncludePath(.{ .cwd_relative = flag[2..] });
+    }
+}
+
 fn relativeTo(base: []const u8, path: []const u8) []const u8 {
     if (std.mem.startsWith(u8, path, base) and path.len > base.len and path[base.len] == '/') return path[base.len + 1 ..];
     return std.mem.trimStart(u8, path, "/");
@@ -321,6 +330,7 @@ pub fn build(b: *std.Build) void {
     {
         const m = b.createModule(.{ .root_source_file = b.path("cast/main.zig"), .target = target, .optimize = optimize, .link_libc = true });
         m.addIncludePath(b.path("cast"));
+        pkgIncludes(b, m, "wayland-client");
         m.linkSystemLibrary("wayland-client", .{});
         const xml = b.path("protocols/wlr-screencopy-unstable-v1.xml");
         const h = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
@@ -335,6 +345,7 @@ pub fn build(b: *std.Build) void {
         b.getInstallStep().dependOn(&inst.step);
         const am = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
         am.addCSourceFile(.{ .file = b.path("cast/audio.c"), .flags = &.{"-std=gnu11"} });
+        pkgIncludes(b, am, "libpipewire-0.3");
         am.linkSystemLibrary("libpipewire-0.3", .{});
         const audio = b.addExecutable(.{ .name = "sinty-cast-audio", .root_module = am, .use_llvm = true });
         const ainst = b.addInstallArtifact(audio, .{});
