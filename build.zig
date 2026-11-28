@@ -319,6 +319,28 @@ pub fn build(b: *std.Build) void {
     }
 
     {
+        const m = b.createModule(.{ .root_source_file = b.path("cast/main.zig"), .target = target, .optimize = optimize, .link_libc = true });
+        m.addIncludePath(b.path("cast"));
+        m.linkSystemLibrary("wayland-client", .{});
+        const xml = b.path("protocols/wlr-screencopy-unstable-v1.xml");
+        const h = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
+        h.addFileArg(xml);
+        m.addIncludePath(h.addOutputFileArg("wlr-screencopy-unstable-v1-client-protocol.h").dirname());
+        const code = b.addSystemCommand(&.{ "wayland-scanner", "private-code" });
+        code.addFileArg(xml);
+        m.addCSourceFile(.{ .file = code.addOutputFileArg("wlr-screencopy-unstable-v1.c"), .flags = &.{} });
+        const exe = b.addExecutable(.{ .name = "sinty-cast", .root_module = m, .use_llvm = true });
+        const inst = b.addInstallArtifact(exe, .{});
+        b.step("cast", "build the output capture encoder").dependOn(&inst.step);
+        b.getInstallStep().dependOn(&inst.step);
+        const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("cast/h264.zig"), .target = target, .optimize = optimize }) });
+        const tc = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("cast/convert.zig"), .target = target, .optimize = optimize }) });
+        const ts = b.step("cast-test", "test the output capture encoder");
+        ts.dependOn(&b.addRunArtifact(t).step);
+        ts.dependOn(&b.addRunArtifact(tc).step);
+    }
+
+    {
         const m = gstModule(b, "tools/pbdesc.zig", target, optimize, &.{ "gstreamer-pbutils-1.0", "gstreamer-tag-1.0", "gstreamer-1.0", "gobject-2.0", "glib-2.0" });
         m.addImport("c", c_mod);
         const exe = b.addExecutable(.{ .name = "pbdesc", .root_module = m, .use_llvm = true });
