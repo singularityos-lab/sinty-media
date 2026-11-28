@@ -334,6 +334,7 @@ pub fn build(b: *std.Build) void {
         m.linkSystemLibrary("wayland-client", .{});
         pkgIncludes(b, m, "libva");
         m.addCSourceFile(.{ .file = b.path("cast/vaenc.c"), .flags = &.{"-std=gnu11"} });
+        m.addCSourceFile(.{ .file = b.path("cast/v4l2enc.c"), .flags = &.{"-std=gnu11"} });
         m.linkSystemLibrary("va", .{});
         m.linkSystemLibrary("va-drm", .{});
         const xml = b.path("protocols/wlr-screencopy-unstable-v1.xml");
@@ -359,6 +360,7 @@ pub fn build(b: *std.Build) void {
         hm.addIncludePath(b.path("cast"));
         pkgIncludes(b, hm, "libva");
         hm.addCSourceFile(.{ .file = b.path("cast/vaenc.c"), .flags = &.{"-std=gnu11"} });
+        hm.addCSourceFile(.{ .file = b.path("cast/v4l2enc.c"), .flags = &.{"-std=gnu11"} });
         hm.linkSystemLibrary("va", .{});
         hm.linkSystemLibrary("va-drm", .{});
         const hwtest = b.addExecutable(.{ .name = "sinty-cast-hwtest", .root_module = hm, .use_llvm = true });
