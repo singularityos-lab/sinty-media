@@ -305,6 +305,7 @@ pub const Encoder = struct {
                 coded += 1;
             }
         }
+        if (!idr and coded == 0) return .{ .len = 0, .idr = false, .coded_mbs = 0 };
         if (!idr and skip > 0) b.ue(skip);
         b.trailing();
         emitNal(out, &pos, if (idr) 0x65 else 0x41, b.buf[0..b.len]);
@@ -325,6 +326,26 @@ test "exp-golomb" {
     b.put(0, 1);
     try std.testing.expectEqual(@as(u8, 0b10100110), raw[0]);
     try std.testing.expectEqual(@as(u6, 5), b.nacc);
+}
+
+test "unchanged pictures do not consume frame numbers" {
+    const alloc = std.testing.allocator;
+    var enc = try Encoder.init(alloc, 32, 32, 30);
+    defer enc.deinit(alloc);
+    var y = [_]u8{100} ** (32 * 32);
+    var u = [_]u8{128} ** (16 * 16);
+    var v = [_]u8{128} ** (16 * 16);
+    const out = try alloc.alloc(u8, enc.maxOutput());
+    defer alloc.free(out);
+    const pic = Picture{ .y = .{ .data = &y, .stride = 32 }, .u = .{ .data = &u, .stride = 16 }, .v = .{ .data = &v, .stride = 16 } };
+    try std.testing.expect(enc.encode(pic, false, out).idr);
+    try std.testing.expectEqual(@as(u32, 1), enc.frame_num);
+    try std.testing.expectEqual(@as(usize, 0), enc.encode(pic, false, out).len);
+    try std.testing.expectEqual(@as(u32, 1), enc.frame_num);
+    y[0] = 7;
+    const res = enc.encode(pic, false, out);
+    try std.testing.expect(res.len > 0 and !res.idr and res.coded_mbs == 1);
+    try std.testing.expectEqual(@as(u32, 2), enc.frame_num);
 }
 
 test "emulation prevention" {
