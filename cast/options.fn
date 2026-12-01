@@ -1,0 +1,96 @@
+package sinty.cast
+
+import std.text
+
+struct Options {
+    Output String = ""
+    FPS u64 = 30
+    Gop u32 = 120
+    Mode u8 = 0
+}
+
+fn usage() String {
+    "usage: sinty-cast --output NAME [--fps N] [--gop N] [--encoder auto|hardware|software]"
+}
+
+fn optionByte(value String, i u64) u64 {
+    const n = text.ByteAt(value, i) else { return 0 }
+    n
+}
+
+fn decimalDigits(value String, from u64, n u64, maximum u64) Result<u64, String> {
+    var total u64 = 0
+    var i = from
+    while i < n {
+        const c = optionByte(value, i)
+        i += 1
+        if c == 95 continue
+        if c < 48 || c > 57 return .Err("InvalidCharacter")
+        const digit = c - 48
+        if digit > maximum || total > (maximum - digit) / 10 return .Err("Overflow")
+        total = total * 10 + digit
+    }
+    .Ok(total)
+}
+
+fn decimal(value String, maximum u64) Result<u64, String> {
+    const n = text.ByteLen(value)
+    if n == 0 return .Err("InvalidCharacter")
+    const first = optionByte(value, 0)
+    var from u64 = 0
+    if first == 43 || first == 45 { from = 1 }
+    if from == n return .Err("InvalidCharacter")
+    if optionByte(value, from) == 95 || optionByte(value, n - 1) == 95 {
+        return .Err("InvalidCharacter")
+    }
+    const limit u64 = 0 if first == 45 else maximum
+    decimalDigits(value, from, n, limit)
+}
+
+fn modeOf(value String) Result<u8, String> {
+    if text.Equal(value, "auto") return .Ok(0)
+    if text.Equal(value, "hardware") return .Ok(1)
+    if text.Equal(value, "software") return .Ok(2)
+    .Err("encoder must be auto, hardware or software")
+}
+
+fn setNumber(&out Options, value String, fps bool) Result<void, String> {
+    const limit u64 = 18446744073709551615 if fps else 4294967295
+    const n = decimal(value, limit) else p { return .Err(p) }
+    if fps {
+        out.FPS = n
+    } else {
+        const gop = u32.From(n) else { return .Err("Overflow") }
+        out.Gop = gop
+    }
+    .Ok
+}
+
+fn setOption(&out Options, flag String, value String) Result<void, String> {
+    if text.Equal(flag, "--output") {
+        out.Output = text.Copy(value)
+        return .Ok
+    }
+    if text.Equal(flag, "--fps") return setNumber(&out, value, true)
+    if text.Equal(flag, "--gop") return setNumber(&out, value, false)
+    if text.Equal(flag, "--encoder") {
+        const mode = modeOf(value) else p { return .Err(p) }
+        out.Mode = mode
+        return .Ok
+    }
+    .Err("unknown option " + flag)
+}
+
+fn parseOptions(args [String]) Result<Options, String> {
+    var options = Options {}
+    const n = len(args)
+    var i usize = 0
+    while i < n {
+        if i + 1 == n return .Err("missing value for " + args[i])
+        setOption(&options, args[i], args[i + 1]) else p { return .Err(p) }
+        i += 2
+    }
+    if text.IsEmpty(options.Output) return .Err(usage())
+    if options.FPS == 0 || options.FPS > 60 return .Err("frame rate must be 1 to 60")
+    .Ok(options)
+}

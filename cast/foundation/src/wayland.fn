@@ -1,0 +1,153 @@
+package sinty.cast
+
+import std.text
+
+extern c fn prepareRead(display *void) i32 as wl_display_prepare_read
+extern c fn dispatchPending(display *void) i32 as wl_display_dispatch_pending
+extern c fn flushDisplay(display *void) i32 as wl_display_flush
+extern c fn displayFD(display *void) i32 as wl_display_get_fd
+extern c fn readEvents(display *void) i32 as wl_display_read_events
+extern c fn cancelRead(display *void) void as wl_display_cancel_read
+
+struct Frame {
+    Format u32 = 0
+    Width u32 = 0
+    Height u32 = 0
+    Stride u32 = 0
+    Have bool = false
+    Done bool = false
+    Ready bool = false
+    Failed bool = false
+    Invert bool = false
+    Seconds u64 = 0
+    Nanoseconds u32 = 0
+}
+
+struct Global {
+    Kind u32 = 0
+    Version u32 = 0
+}
+
+extern c fn ClassifyGlobal(
+    name String,
+    version u32,
+    outputs usize,
+    &out Global
+) void as sinty_cast_classify_global {
+    if text.Equal(name, "wl_shm") {
+        out = Global { Kind = 1 Version = 1 }
+        return
+    }
+    if text.Equal(name, "wl_output") && version >= 4 && outputs < 16 {
+        out = Global { Kind = 2 Version = 4 }
+        return
+    }
+    if text.Equal(name, "zwlr_screencopy_manager_v1") {
+        const supported u32 = 3 if version > 3 else version
+        out = Global { Kind = 3 Version = supported }
+        return
+    }
+    out = Global {}
+}
+
+extern c fn OutputMatches(actual String, wanted String) bool as sinty_cast_output_matches {
+    text.Equal(actual, wanted)
+}
+
+extern c fn RedFirst(format u32) bool as sinty_cast_red_first {
+    format == 875709016 || format == 875708993
+}
+
+extern c fn SupportsFormat(format u32) bool as sinty_cast_usable_format {
+    format == 0 || format == 1 || RedFirst(format)
+}
+
+fn bufferOffer(
+    &state Frame,
+    version u32,
+    format u32,
+    width u32,
+    height u32,
+    stride u32
+) void {
+    if !state.Have || (!SupportsFormat(state.Format) && SupportsFormat(format)) {
+        state.Format = format
+        state.Width = width
+        state.Height = height
+        state.Stride = stride
+        state.Have = true
+    }
+    if version < 3 { state.Done = true }
+}
+
+extern c fn FrameEvent(
+    &state Frame,
+    version u32,
+    opcode u32,
+    first u32,
+    second u32,
+    third u32,
+    fourth u32
+) void as sinty_cast_frame_event {
+    if opcode == 0 {
+        bufferOffer(&state, version, first, second, third, fourth)
+        return
+    }
+    if opcode == 1 { state.Invert = (first & 1) != 0 }
+    if opcode == 2 {
+        state.Seconds = (u64.From(first) << 32) | u64.From(second)
+        state.Nanoseconds = third
+        state.Ready = true
+    }
+    if opcode == 3 { state.Failed = true }
+    if opcode == 6 { state.Done = true }
+}
+
+struct ControlState {
+    ForceKey bool
+}
+
+fn nextEvent(display *void, input i32) i32 {
+    // SAFETY: display is a live connection. Every successful prepare has one read or cancel.
+    unsafe {
+        while prepareRead(display) != 0 {
+            if dispatchPending(display) < 0 return -1
+        }
+        discard flushDisplay(display)
+        var descriptors [2]PollFD = [
+            PollFD { FD = displayFD(display) Events = 1 },
+            PollFD { FD = input Events = 1 }
+        ]
+        discard pollFDs(&descriptors, -1)
+        if (descriptors[0].Ready & 1) != 0 {
+            if readEvents(display) < 0 return -1
+        } else {
+            cancelRead(display)
+        }
+        if dispatchPending(display) < 0 return -1
+        if descriptors[1].Ready != 0 return 1
+        return 0
+    }
+}
+
+extern c fn WaitReady(
+    display *void,
+    input i32,
+    &frame Frame,
+    &control ControlState
+) i32 as sinty_cast_wait_ready {
+    while !frame.Ready && !frame.Failed {
+        const event = nextEvent(display, input)
+        if event < 0 return -1
+        if event == 1 && !frame.Ready {
+            const command = ReadControl(input)
+            if command < 0 return -2
+            if command == 1 && !control.ForceKey {
+                control.ForceKey = true
+                return 0
+            }
+        }
+    }
+    if frame.Failed return 0
+    1
+}

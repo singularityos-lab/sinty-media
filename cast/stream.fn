@@ -1,0 +1,289 @@
+package sinty.cast
+
+import std.format
+import std.io
+
+struct PlaneMemory {
+    Data *u8
+    Count usize
+}
+
+struct Stream {
+    Buffer *void
+    Pixels *u8
+    MapLength usize = 0
+    Frame Frame = Frame {}
+    Planes Planes
+    Encoded PlaneMemory
+    Software EncoderState
+    Scratch *u8
+    Hardware *void
+    UseVA bool = false
+    PendingConfig bool = false
+    Control ControlState = ControlState { ForceKey = true }
+
+    fn closeEncoding(&self) void {
+        // SAFETY: Stream owns the current encoder and its allocations.
+        unsafe {
+            if !isNull(self.Hardware) { closeHardware(self.Hardware, self.UseVA) }
+            release(self.Encoded.Data)
+            release(self.Scratch)
+            release(self.Software.Reference)
+            release(self.Software.Rbsp)
+            self.Hardware = null<*void>()
+            self.Encoded = PlaneMemory { Data = null<*u8>() Count = 0 }
+            self.Scratch = null<*u8>()
+            self.Software = emptyEncoder()
+        }
+    }
+
+    fn clear(&self) void {
+        self.closeEncoding()
+        // SAFETY: Stream owns each non-null resource.
+        unsafe {
+            if !isNull(self.Buffer) { bufferEnd(self.Buffer) }
+            if !isNull(self.Pixels) { discard unmapBuffer(self.Pixels, self.MapLength) }
+            release(self.Planes.Y.Data)
+            release(self.Planes.U.Data)
+            release(self.Planes.V.Data)
+            self.Planes = emptyPlanes()
+            self.Buffer = null<*void>()
+            self.Pixels = null<*u8>()
+        }
+    }
+
+    fn drop(&self) void {
+        self.clear()
+    }
+}
+
+fn emptyEncoder() EncoderState {
+    // SAFETY: these are empty, unallocated buffer slots.
+    unsafe {
+        return EncoderState {
+            Width = 0 Height = 0 Gop = 0 Layout = EncoderLayout {}
+            Reference = null<*u8>() Rbsp = null<*u8>()
+        }
+    }
+}
+
+fn emptyPlanes() Planes {
+    // SAFETY: these are empty plane slots.
+    unsafe {
+        const empty = Plane { Data = null<*u8>() Length = 0 }
+        return Planes { Y = empty U = empty V = empty }
+    }
+}
+
+fn newStream() own Stream {
+    // SAFETY: this stream is inactive until its first buffer arrives.
+    unsafe {
+        return own Stream {
+            Buffer = null<*void>() Pixels = null<*u8>()
+            Hardware = null<*void>() Software = emptyEncoder()
+            Scratch = null<*u8>() Planes = emptyPlanes()
+            Encoded = PlaneMemory { Data = null<*u8>() Count = 0 }
+        }
+    }
+}
+
+fn initPlanes(&stream Stream, w u32, h u32) Result<void, String> {
+    const wide = usize.From(u64.From(w) * u64.From(h))
+    const chroma = usize.From(u64.From(half(w)) * u64.From(half(h)))
+    const luma = memory(wide) else p { return .Err(p) }
+    const blue = memory(chroma) else p { return .Err(p) }
+    const red = memory(chroma) else p { return .Err(p) }
+    var y = luma
+    var u = blue
+    var v = red
+    stream.Planes = Planes {
+        Y = Plane { Data = y.take() Length = wide }
+        U = Plane { Data = u.take() Length = chroma }
+        V = Plane { Data = v.take() Length = chroma }
+    }
+    .Ok
+}
+
+fn startSoftware(&stream Stream, &mode VideoMode) Result<bool, String> {
+    var layout = EncoderLayout {}
+    if !Layout(mode.Width, mode.Height, &layout) return .Err("InvalidSize")
+    const ref = memory(layout.RefSize) else p { return .Err(p) }
+    const raw = memory(layout.RbspSize) else p { return .Err(p) }
+    const temporary = memory(384) else p { return .Err(p) }
+    const encoded = memory(layout.MaxOutput) else p { return .Err(p) }
+    var reference = ref
+    var rbsp = raw
+    var scratch = temporary
+    var output = encoded
+    stream.Software = EncoderState {
+        Width = mode.Width Height = mode.Height Gop = mode.Gop Layout = layout
+        Reference = reference.take() Rbsp = rbsp.take()
+    }
+    stream.Scratch = scratch.take()
+    stream.Encoded = PlaneMemory { Data = output.take() Count = layout.MaxOutput }
+    var dst = Sink { Data = stream.Encoded.Data Capacity = stream.Encoded.Count Length = 0 }
+    const w = mode.Width
+    const h = mode.Height
+    if !Headers(w, h, &dst) return .Err("InvalidSize")
+    const data = stream.Encoded.Data
+    .Ok(SendPacket(1, 0, 2, data, dst.Length))
+}
+
+fn status(line String) void {
+    discard io.WriteStderrText("sinty-cast: " + line + "\n")
+}
+
+fn describeVideo(&config Options, &mode VideoMode) String {
+    config.Output + " " + format.U32(mode.Width) + "x" + format.U32(mode.Height) +
+        " at " + format.U32(mode.FPS) + " fps"
+}
+
+fn chooseEncoder(
+    &stream Stream,
+    &config Options,
+    &mode VideoMode
+) Result<bool, String> {
+    if config.Mode != 2 {
+        const why = memory(320) else p { return .Err(p) }
+        const opened = openHardware(&mode, why.Data, why.Count) else p {
+            if config.Mode == 1 return .Err("no hardware encoder: " + p)
+            status("software encoding, " + p)
+            const ready = startSoftware(&stream, &mode) else e { return .Err(e) }
+            if ready { status(describeVideo(&config, &mode)) }
+            return .Ok(ready)
+        }
+        var encoder = opened
+        const size = encoder.maxOutput()
+        const scratch = memory(size) else p { return .Err(p) }
+        var bytes = scratch
+        status(describeVideo(&config, &mode) + ", hardware encoding on " + encoder.name())
+        stream.Hardware = encoder.Handle
+        stream.UseVA = encoder.VA
+        encoder.detach()
+        stream.Encoded = PlaneMemory { Data = bytes.take() Count = size }
+        stream.PendingConfig = true
+        return .Ok(true)
+    }
+    const ready = startSoftware(&stream, &mode) else p { return .Err(p) }
+    if ready { status(describeVideo(&config, &mode)) }
+    .Ok(ready)
+}
+
+fn captureError(problem CaptureError, label String) String {
+    match problem {
+        NoDisplay: "no Wayland display"
+        Disconnect: "compositor connection lost"
+        NoCapture: "the compositor offers no screen capture"
+        NoShm: "the compositor offers no shared memory"
+        NoOutput: "no output named " + label
+        NoBuffer: "no memory for the capture buffer"
+        BadBuffer: "cannot map the capture buffer"
+        NoFormat: "no usable pixel format"
+        Failed: "capture of " + label + " failed"
+    }
+}
+
+fn describeMode(&config Options, &frame Frame) VideoMode {
+    const fps = u32.From(config.FPS) else { panic("validated frame rate") }
+    VideoMode { Width = frame.Width Height = frame.Height FPS = fps Gop = config.Gop }
+}
+
+fn startStream(
+    &session Capture,
+    &config Options,
+    &stream Stream,
+    &frame Frame
+) Result<bool, String> {
+    stream.clear()
+    const prepared = createCaptureBuffer(&session, &frame) else p {
+        return .Err(captureError(p, config.Output))
+    }
+    var buffer = prepared
+    stream.Buffer = buffer.Proxy
+    stream.Pixels = buffer.Pixels
+    stream.MapLength = buffer.Length
+    buffer.detach()
+    initPlanes(&stream, frame.Width, frame.Height) else p { return .Err(p) }
+    var mode = describeMode(&config, &frame)
+    stream.Control.ForceKey = true
+    chooseEncoder(&stream, &config, &mode)
+}
+
+fn resized(&stream Stream, &frame Frame) bool {
+    isNull(stream.Buffer) || stream.Frame.Width != frame.Width ||
+        stream.Frame.Height != frame.Height || stream.Frame.Stride != frame.Stride ||
+        stream.Frame.Format != frame.Format
+}
+
+fn preparePixels(&stream Stream) Result<Picture, String> {
+    const w = stream.Frame.Width
+    var colors = Pixels {
+        Data = stream.Pixels Stride = usize.From(stream.Frame.Stride)
+        Width = usize.From(w) Height = usize.From(stream.Frame.Height)
+        RedFirst = RedFirst(stream.Frame.Format) Invert = stream.Frame.Invert
+    }
+    if !Convert(&colors, &stream.Planes) return .Err("InvalidSize")
+    const c = usize.From(half(w))
+    .Ok(Picture {
+        Y = SamplePlane { Data = stream.Planes.Y.Data Stride = usize.From(w) }
+        U = SamplePlane { Data = stream.Planes.U.Data Stride = c }
+        V = SamplePlane { Data = stream.Planes.V.Data Stride = c }
+    })
+}
+
+fn sendConfig(&stream Stream, room *u8, capacity usize, size usize) Result<bool, String> {
+    const n = ParameterSets(stream.Encoded.Data, size, room, capacity)
+    if n == 0 return .Err("the hardware encoder wrote no parameter sets")
+    stream.PendingConfig = false
+    .Ok(SendPacket(1, 0, 2, room, n))
+}
+
+fn hardwareOutput(&stream Stream, &coded CodedPicture, pts u64) Result<bool, String> {
+    if stream.PendingConfig {
+        const room = memory(512) else p { return .Err(p) }
+        const ok = sendConfig(&stream, room.Data, room.Count, coded.Len) else p {
+            return .Err(p)
+        }
+        if !ok return .Ok(false)
+    }
+    const flags u8 = 1 if coded.Idr else 0
+    .Ok(SendPacket(1, pts, flags, stream.Encoded.Data, coded.Len))
+}
+
+fn softwareOutput(&stream Stream, &pic Picture, pts u64) Result<bool, String> {
+    var dst = Sink { Data = stream.Encoded.Data Capacity = stream.Encoded.Count Length = 0 }
+    var coded = CodedPicture {}
+    const force = stream.Control.ForceKey
+    const block = stream.Scratch
+    if !Encode(&stream.Software, &pic, block, force, &dst, &coded) {
+        return .Err("the software encoder failed")
+    }
+    stream.Control.ForceKey = false
+    if coded.Len == 0 return .Ok(true)
+    const flags u8 = 1 if coded.Idr else 0
+    .Ok(SendPacket(1, pts, flags, dst.Data, coded.Len))
+}
+
+fn encodeFrame(&stream Stream, &config Options, pts u64) Result<bool, String> {
+    const converted = preparePixels(&stream) else p { return .Err(p) }
+    var picture = converted
+    if !isNull(stream.Hardware) {
+        var coded = CodedPicture {}
+        const handle = stream.Hardware
+        const va = stream.UseVA
+        const width = stream.Frame.Width
+        const force = stream.Control.ForceKey
+        if hardwareFrame(handle, va, &picture, width, force, &stream.Encoded, &coded) {
+            stream.Control.ForceKey = false
+            return hardwareOutput(&stream, &coded, pts)
+        }
+        if config.Mode == 1 return .Err("the hardware encoder failed")
+        status("the hardware encoder failed, switching to software encoding")
+        stream.closeEncoding()
+        var mode = describeMode(&config, &stream.Frame)
+        const ok = startSoftware(&stream, &mode) else p { return .Err(p) }
+        if !ok return .Ok(false)
+        stream.Control.ForceKey = true
+    }
+    softwareOutput(&stream, &picture, pts)
+}

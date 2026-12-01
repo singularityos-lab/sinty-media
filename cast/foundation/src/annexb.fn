@@ -1,0 +1,114 @@
+package sinty.cast
+
+extern c fn copyBytes(out *void, input *const void, size usize) *void as memcpy
+
+struct Sink {
+    Data *u8
+    Capacity usize
+    Length usize
+}
+
+fn putByte(&out Sink, value u8) bool {
+    if out.Length == out.Capacity return false
+    // SAFETY: the cursor is strictly within the destination buffer.
+    unsafe { *(out.Data + out.Length) = value }
+    out.Length += 1
+    true
+}
+
+fn writePrefix(&out Sink, header u8) bool {
+    const prefix [5]u8 = [0, 0, 0, 1, header]
+    for value in prefix {
+        if !putByte(&out, value) return false
+    }
+    true
+}
+
+struct EscapeState {
+    Zeros usize = 0
+}
+
+fn writeEscaped(&out Sink, value u8, &state EscapeState) bool {
+    if state.Zeros >= 2 && value <= 3 {
+        if !putByte(&out, 3) return false
+        state.Zeros = 0
+    }
+    if !putByte(&out, value) return false
+    state.Zeros = state.Zeros + 1 if value == 0 else 0
+    true
+}
+
+fn copyRbsp(&out Sink, data *const u8, n usize) bool {
+    var state = EscapeState {}
+    var i usize = 0
+    // SAFETY: data covers n RBSP bytes. putByte checks each output write.
+    unsafe {
+        while i < n {
+            const value = *(data + i)
+            if !writeEscaped(&out, value, &state) return false
+            i += 1
+        }
+    }
+    true
+}
+
+fn appendNal(&out Sink, header u8, data *const u8, n usize) bool {
+    writePrefix(&out, header) && copyRbsp(&out, data, n)
+}
+
+extern c fn EmitNal(
+    data *const u8,
+    size usize,
+    header u8,
+    &out Sink
+) bool as sinty_cast_emit_nal {
+    if out.Length > out.Capacity return false
+    appendNal(&out, header, data, size)
+}
+
+fn keepParam(data *const u8, first usize, end usize, &out Sink) void {
+    var header = first
+    // SAFETY: first and end delimit one NAL within the Annex B source.
+    unsafe {
+        while header < end && *(data + header) == 0 {
+            header += 1
+        }
+        if end - header < 2 return
+        const kind = *(data + (header + 1)) & 31
+        if kind != 7 && kind != 8 return
+        const n = end - first
+        if n > out.Capacity - out.Length return
+        discard copyBytes(out.Data + out.Length, data + first, n)
+        out.Length += n
+    }
+}
+
+extern c fn ParameterSets(
+    data *const u8,
+    size usize,
+    out *u8,
+    capacity usize
+) usize as sinty_cast_parameter_sets {
+    if size < 3 return 0
+    var sink = Sink { Data = out Capacity = capacity Length = 0 }
+    var prior = false
+    var start usize = 0
+    var i usize = 0
+    // SAFETY: the scan keeps its three-byte lookahead within size.
+    unsafe {
+        while i <= size - 3 {
+            if *(data + i) != 0 || *(data + (i + 1)) != 0 || *(data + (i + 2)) != 1 {
+                i += 1
+                continue
+            }
+            var begin = i
+            if i != 0 && *(data + (i - 1)) == 0 { begin -= 1 }
+            if prior { keepParam(data, start, begin, &sink) }
+            start = begin
+            prior = true
+            i += 3
+        }
+    }
+    if prior { keepParam(data, start, size, &sink) }
+    sink.Length
+}

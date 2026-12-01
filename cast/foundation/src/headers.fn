@@ -1,0 +1,92 @@
+package sinty.cast
+
+fn mbCount(pixels u32) u32 {
+    pixels / 16 + (1 if pixels % 16 != 0 else 0)
+}
+
+fn profileLevel(mbs u64) u64 {
+    if mbs <= 1620 return 31
+    if mbs <= 3600 return 32
+    if mbs <= 8192 return 40
+    51
+}
+
+fn writeCrop(&bits BitWriter, right u32, bottom u32) void {
+    if right == 0 && bottom == 0 {
+        discard bit(&bits, 0)
+        return
+    }
+    discard bit(&bits, 1)
+    discard unsignedGolomb(&bits, 0)
+    discard unsignedGolomb(&bits, right)
+    discard unsignedGolomb(&bits, 0)
+    discard unsignedGolomb(&bits, bottom)
+}
+
+fn writeSps(&bits BitWriter, width u32, height u32) void {
+    const w = mbCount(width)
+    const h = mbCount(height)
+    const level = profileLevel(u64.From(w) * u64.From(h))
+    discard putBits(&bits, 66, 8)
+    discard putBits(&bits, 192, 8)
+    discard putBits(&bits, level, 8)
+    discard unsignedGolomb(&bits, 0)
+    discard unsignedGolomb(&bits, 0)
+    discard unsignedGolomb(&bits, 2)
+    discard unsignedGolomb(&bits, 1)
+    discard bit(&bits, 0)
+    discard unsignedGolomb(&bits, w - 1)
+    discard unsignedGolomb(&bits, h - 1)
+    discard bit(&bits, 1)
+    discard bit(&bits, 1)
+    const block u32 = 16
+    const right = ((block - width % block) % block) / 2
+    const bottom = ((block - height % block) % block) / 2
+    writeCrop(&bits, right, bottom)
+    discard bit(&bits, 0)
+    discard trailingBits(&bits)
+}
+
+fn writePps(&bits BitWriter) void {
+    discard unsignedGolomb(&bits, 0)
+    discard unsignedGolomb(&bits, 0)
+    discard bit(&bits, 0)
+    discard bit(&bits, 0)
+    discard unsignedGolomb(&bits, 0)
+    discard unsignedGolomb(&bits, 0)
+    discard unsignedGolomb(&bits, 0)
+    discard bit(&bits, 0)
+    discard putBits(&bits, 0, 2)
+    discard signedGolomb(&bits, 0)
+    discard signedGolomb(&bits, 0)
+    discard signedGolomb(&bits, 0)
+    discard bit(&bits, 1)
+    discard bit(&bits, 0)
+    discard bit(&bits, 0)
+    discard trailingBits(&bits)
+}
+
+fn headers(width u32, height u32, &scratch [u8], &out Sink) bool {
+    // SAFETY: the two parameter set payloads each fit the 64-byte scratch allocation.
+    unsafe {
+        var bits = BitWriter { Out = Sink { Data = scratch.pointer Capacity = 64 Length = 0 } }
+        writeSps(&bits, width, height)
+        if !appendNal(&out, 103, bits.Out.Data, bits.Out.Length) return false
+        bits.Out.Length = 0
+        bits.Acc = 0
+        bits.Used = 0
+        writePps(&bits)
+        return appendNal(&out, 104, bits.Out.Data, bits.Out.Length)
+    }
+}
+
+extern c fn Headers(width u32, height u32, &out Sink) bool as sinty_cast_headers {
+    if width == 0 || height == 0 || out.Length > out.Capacity return false
+    var raw [64]u8 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    headers(width, height, &raw, &out)
+}

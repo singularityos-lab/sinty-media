@@ -1,0 +1,174 @@
+package sinty.cast
+
+import std.format
+import std.io
+import std.text
+
+struct HardwareTest {
+    Backend u8
+    Width u32 = 800
+    Height u32 = 480
+    Frames u32 = 90
+}
+
+fn testNumber(args [String], index usize, fallback u32) Result<u32, String> {
+    if len(args) <= index return .Ok(fallback)
+    const n = decimal(args[index], 4294967295) else p { return .Err(p) }
+    const value = u32.From(n) else { return .Err("Overflow") }
+    .Ok(value)
+}
+
+fn testOptions(args [String], backend u8) Result<HardwareTest, String> {
+    const w = testNumber(args, 1, 800) else p { return .Err(p) }
+    const h = testNumber(args, 2, 480) else p { return .Err(p) }
+    const frames = testNumber(args, 3, 90) else p { return .Err(p) }
+    .Ok(HardwareTest { Backend = backend Width = w Height = h Frames = frames })
+}
+
+fn testBackend(args [String]) i32 {
+    if len(args) == 0 return -1
+    if text.Equal(args[0], "va") return 0
+    if text.Equal(args[0], "v4l2") return 1
+    if text.Equal(args[0], "v4l2-fwht") return 2
+    -1
+}
+
+fn openTest(&test HardwareTest, why *u8, room usize) Result<own Hardware, String> {
+    const useVA = test.Backend == 0
+    // SAFETY: why is a writable diagnostic buffer of room bytes.
+    unsafe {
+        *why = 0
+        if useVA {
+            const handle = vaOpen(test.Width, test.Height, 30, 30, why, room)
+            if !isNull(handle) return .Ok(own Hardware { Handle = handle VA = true })
+        } else {
+            const fourcc u32 = 1414027078 if test.Backend == 2 else 875967048
+            const handle = v4l2Open(test.Width, test.Height, 30, 30, fourcc, why, room)
+            if !isNull(handle) return .Ok(own Hardware { Handle = handle VA = false })
+        }
+    }
+    .Err(cText(why, room))
+}
+
+fn fillTestRow(data *u8, width u32, row u32, frame u32) void {
+    var col u32 = 0
+    // SAFETY: the luma buffer spans all width pixels of this row.
+    unsafe {
+        while col < width {
+            const band = (col + frame * 8) / 64
+            const brightness = u8.From((band * 40 + row / 4) & 255) else { panic("luma byte") }
+            *(data + usize.From(row) * usize.From(width) + usize.From(col)) = brightness
+            col += 1
+        }
+    }
+}
+
+fn fillChroma(data *u8, count usize, value u8) void {
+    var i usize = 0
+    // SAFETY: count is the size of this writable chroma plane.
+    unsafe {
+        while i < count {
+            *(data + i) = value
+            i += 1
+        }
+    }
+}
+
+fn fillTest(&test HardwareTest, &planes Planes, frame u32) Picture {
+    var row u32 = 0
+    while row < test.Height {
+        fillTestRow(planes.Y.Data, test.Width, row, frame)
+        row += 1
+    }
+    const blue = u8.From((frame * 3) & 255) else { panic("chroma byte") }
+    fillChroma(planes.U.Data, planes.U.Length, blue)
+    fillChroma(planes.V.Data, planes.V.Length, 128)
+    const stride = usize.From(half(test.Width))
+    Picture {
+        Y = SamplePlane { Data = planes.Y.Data Stride = usize.From(test.Width) }
+        U = SamplePlane { Data = planes.U.Data Stride = stride }
+        V = SamplePlane { Data = planes.V.Data Stride = stride }
+    }
+}
+
+fn checkParameters(data *const u8, size usize) bool {
+    const room = memory(512) else { return false }
+    ParameterSets(data, size, room.Data, room.Count) != 0
+}
+
+struct TestStats {
+    Total usize = 0
+    Keys u32 = 0
+}
+
+fn encodeTest(
+    &test HardwareTest,
+    &backend Hardware,
+    &planes Planes,
+    &out PlaneMemory,
+    &stats TestStats,
+    frame u32
+) i32 {
+    var pic = fillTest(&test, &planes, frame)
+    var coded = CodedPicture {}
+    if !hardwareFrame(backend.Handle, backend.VA, &pic, test.Width, false, &out, &coded) {
+        discard io.WriteStderrText("frame " + format.U32(frame) + " failed\n")
+        return 3
+    }
+    if frame == 0 && test.Backend != 2 && !checkParameters(out.Data, coded.Len) {
+        discard io.WriteStderrText("no parameter sets in the first frame\n")
+        return 4
+    }
+    if coded.Idr { stats.Keys += 1 }
+    stats.Total += coded.Len
+    if !writeAll(1, out.Data, coded.Len) return 1
+    0
+}
+
+fn runTest(&test HardwareTest, &backend Hardware) Result<i32, String> {
+    var stream = newStream()
+    initPlanes(&stream, test.Width, test.Height) else p { return .Err(p) }
+    const room = memory(backend.maxOutput()) else p { return .Err(p) }
+    var out = PlaneMemory { Data = room.Data Count = room.Count }
+    var stats = TestStats {}
+    var frame u32 = 0
+    while frame < test.Frames {
+        const status = encodeTest(&test, &backend, &stream.Planes, &out, &stats, frame)
+        if status != 0 return .Ok(status)
+        frame += 1
+    }
+    const rate = stats.Total * 8 * 30 / usize.From(test.Frames) / 1000
+    discard io.WriteStderrText(
+        format.U32(test.Frames) + " frames, " + format.U32(stats.Keys) + " key frames, " +
+        format.U64(u64.From(stats.Total)) + " bytes, " +
+        format.U64(u64.From(rate)) + " kbit/s at 30 fps\n"
+    )
+    .Ok(0)
+}
+
+fn main(args [String]) i32 {
+    const selection = testBackend(args)
+    const kind = u8.From(selection) else {
+        discard io.WriteStderrText(
+            "usage: sinty-cast-hwtest va|v4l2|v4l2-fwht [WIDTH HEIGHT FRAMES] > stream\n"
+        )
+        return 64
+    }
+    const parsed = testOptions(args, kind) else p {
+        discard io.WriteStderrText("error: " + p + "\n")
+        return 1
+    }
+    var test = parsed
+    const why = memory(160) else { return 1 }
+    const opened = openTest(&test, why.Data, why.Count) else p {
+        discard io.WriteStderrText("no hardware encoder: " + p + "\n")
+        return 2
+    }
+    var backend = opened
+    discard io.WriteStderrText("encoder: " + backend.name() + "\n")
+    const result = runTest(&test, &backend) else p {
+        discard io.WriteStderrText("error: " + p + "\n")
+        return 1
+    }
+    result
+}

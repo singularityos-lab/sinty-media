@@ -1,0 +1,150 @@
+package sinty.cast
+
+extern c fn vaOpen(
+    w u32,
+    h u32,
+    fps u32,
+    gop u32,
+    why *u8,
+    room usize
+) *void as va_enc_open
+extern c fn v4l2Open(
+    w u32,
+    h u32,
+    fps u32,
+    gop u32,
+    fourcc u32,
+    why *u8,
+    room usize
+) *void as v4l2_enc_open
+extern c fn vaName(handle *void) *const u8 as va_enc_name
+extern c fn v4l2Name(handle *void) *const u8 as v4l2_enc_name
+extern c fn vaSize(handle *void) usize as va_enc_max_output
+extern c fn v4l2Size(handle *void) usize as v4l2_enc_max_output
+extern c fn vaClose(handle *void) void as va_enc_close
+extern c fn v4l2Close(handle *void) void as v4l2_enc_close
+extern c fn vaFrame(
+    handle *void,
+    y *const u8,
+    ys u32,
+    u *const u8,
+    v *const u8,
+    cs u32,
+    key i32,
+    out *u8,
+    capacity usize,
+    &idr i32
+) isize as va_enc_frame
+extern c fn v4l2Frame(
+    handle *void,
+    y *const u8,
+    ys u32,
+    u *const u8,
+    v *const u8,
+    cs u32,
+    key i32,
+    out *u8,
+    capacity usize,
+    &idr i32
+) isize as v4l2_enc_frame
+
+struct VideoMode {
+    Width u32
+    Height u32
+    FPS u32
+    Gop u32
+}
+
+struct Hardware {
+    Handle *void
+    VA bool
+
+    fn detach(&self) void {
+        // SAFETY: the caller now owns this handle.
+        unsafe { self.Handle = null<*void>() }
+    }
+
+    fn drop(&self) void {
+        if !isNull(self.Handle) { closeHardware(self.Handle, self.VA) }
+    }
+
+    fn maxOutput(self) usize {
+        // SAFETY: self holds an open encoder.
+        unsafe {
+            if self.VA return vaSize(self.Handle)
+            return v4l2Size(self.Handle)
+        }
+    }
+
+    fn name(self) String {
+        // SAFETY: the encoder supplies a live, NUL-terminated name.
+        unsafe {
+            if self.VA return cText(vaName(self.Handle), 256)
+            return cText(v4l2Name(self.Handle), 256)
+        }
+    }
+}
+
+fn openHardware(&mode VideoMode, why *u8, room usize) Result<own Hardware, String> {
+    // SAFETY: why is a writable diagnostic buffer of at least three bytes.
+    unsafe {
+        *why = 0
+        const va = vaOpen(mode.Width, mode.Height, mode.FPS, mode.Gop, why, room)
+        if !isNull(va) return .Ok(own Hardware { Handle = va VA = true })
+        var end usize = 0
+        while end < room - 1 && *(why + end) != 0 { end += 1 }
+        var rest = room - 1
+        if end + 2 < room {
+            *(why + end) = 59
+            *(why + (end + 1)) = 32
+            rest = end + 2
+        }
+        *(why + rest) = 0
+        const fourcc u32 = 875967048
+        const v4l2 = v4l2Open(
+            mode.Width, mode.Height, mode.FPS, mode.Gop, fourcc, why + rest, room - rest
+        )
+        if !isNull(v4l2) return .Ok(own Hardware { Handle = v4l2 VA = false })
+    }
+    .Err(cText(why, room))
+}
+
+fn closeHardware(handle *void, va bool) void {
+    // SAFETY: handle belongs to the backend designated by va.
+    unsafe {
+        if va { vaClose(handle) } else { v4l2Close(handle) }
+    }
+}
+
+fn hardwareFrame(
+    handle *void,
+    va bool,
+    &pic Picture,
+    width u32,
+    force bool,
+    &out PlaneMemory,
+    &coded CodedPicture
+) bool {
+    const colorStride = half(width)
+    const key i32 = 1 if force else 0
+    var idr i32 = 0
+    var n isize = 0
+    // SAFETY: the picture and output span their declared planes and capacity.
+    unsafe {
+        if va {
+            n = vaFrame(
+                handle, pic.Y.Data, width, pic.U.Data, pic.V.Data, colorStride,
+                key, out.Data, out.Count, &idr
+            )
+        } else {
+            n = v4l2Frame(
+                handle, pic.Y.Data, width, pic.U.Data, pic.V.Data, colorStride,
+                key, out.Data, out.Count, &idr
+            )
+        }
+    }
+    const size = usize.From(n) else { return false }
+    if size > out.Count return false
+    coded = CodedPicture { Len = size Idr = idr != 0 }
+    true
+}

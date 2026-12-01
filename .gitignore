@@ -4,3 +4,5 @@ zig-out/
 *.so
 *.o
 zig-img/
+
+/cast/build/

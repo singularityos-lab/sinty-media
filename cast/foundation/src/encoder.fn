@@ -1,0 +1,236 @@
+package sinty.cast
+
+extern c fn compareBytes(a *const void, b *const void, n usize) i32 as memcmp
+
+struct EncoderLayout {
+    Columns u32 = 0
+    Rows u32 = 0
+    RefSize usize = 0
+    RbspSize usize = 0
+    MaxOutput usize = 0
+}
+
+struct EncoderState {
+    Width u32
+    Height u32
+    Gop u32
+    Layout EncoderLayout
+    Reference *u8
+    Rbsp *u8
+    HaveRef bool = false
+    FrameNum u32 = 0
+    IdrId u32 = 0
+    SinceIDR u32 = 0
+}
+
+struct SamplePlane {
+    Data *const u8
+    Stride usize
+}
+
+struct Picture {
+    Y SamplePlane
+    U SamplePlane
+    V SamplePlane
+}
+
+struct BlockRect {
+    X u32
+    Y u32
+    Width u32
+    Height u32
+    Side u32
+}
+
+struct CodedPicture {
+    Len usize = 0
+    Idr bool = false
+    Blocks u32 = 0
+}
+
+struct Run {
+    Skipped u32 = 0
+    Coded u32 = 0
+}
+
+extern c fn Layout(width u32, height u32, &out EncoderLayout) bool as sinty_cast_encoder_layout {
+    if width == 0 || height == 0 return false
+    const columns = mbCount(width)
+    const rows = mbCount(height)
+    const count = u64.From(columns) * u64.From(rows)
+    if count > 4294967295 return false
+    const rbsp = count * 392 + 64
+    const r = u32.From(rbsp) else { return false }
+    const p = u32.From(count * 384) else { return false }
+    const capacity = u32.From(rbsp * 3 / 2 + 256) else { return false }
+    out = EncoderLayout {
+        Columns = columns Rows = rows RefSize = usize.From(p)
+        RbspSize = usize.From(r) MaxOutput = usize.From(capacity)
+    }
+    true
+}
+
+fn half(pixels u32) u32 {
+    pixels / 2 + pixels % 2
+}
+
+fn gatherPlane(&plane SamplePlane, &rect BlockRect, out *u8) void {
+    var y u32 = 0
+    var i usize = 0
+    // SAFETY: the capture provides each plane at its declared stride and dimensions.
+    unsafe {
+        while y < rect.Side {
+            const row = rect.Y + y
+            const cy = row if row < rect.Height else rect.Height - 1
+            const first = plane.Data + usize.From(cy) * plane.Stride
+            var x u32 = 0
+            while x < rect.Side {
+                const col = rect.X + x
+                const cx = col if col < rect.Width else rect.Width - 1
+                *(out + i) = *(first + usize.From(cx))
+                i += 1
+                x += 1
+            }
+            y += 1
+        }
+    }
+}
+
+fn gatherBlock(&state EncoderState, &pic Picture, x u32, y u32, out *u8) void {
+    var luma = BlockRect {
+        X = x * 16 Y = y * 16 Width = state.Width Height = state.Height Side = 16
+    }
+    var chroma = BlockRect {
+        X = x * 8 Y = y * 8 Width = half(state.Width) Height = half(state.Height) Side = 8
+    }
+    gatherPlane(&pic.Y, &luma, out)
+    // SAFETY: the macroblock has 256 luma bytes and two 64-byte chroma tiles.
+    unsafe {
+        gatherPlane(&pic.U, &chroma, out + 256)
+        gatherPlane(&pic.V, &chroma, out + 320)
+    }
+}
+
+fn sliceStart(&bits BitWriter, &state EncoderState, idr bool) void {
+    const kind u32 = 7 if idr else 5
+    discard unsignedGolomb(&bits, 0)
+    discard unsignedGolomb(&bits, kind)
+    discard unsignedGolomb(&bits, 0)
+    const frame = u64.From(state.FrameNum & 15)
+    discard putBits(&bits, frame, 4)
+    if idr {
+        const id = state.IdrId & 65535
+        discard unsignedGolomb(&bits, id)
+    } else {
+        discard bit(&bits, 0)
+    }
+    discard bit(&bits, 0)
+    discard bit(&bits, 0)
+    discard signedGolomb(&bits, 0)
+    discard unsignedGolomb(&bits, 1)
+}
+
+fn encodeBlock(&bits BitWriter, block *const u8, previous *u8, idr bool, &run Run) void {
+    // SAFETY: both tile buffers span one 384-byte macroblock.
+    unsafe {
+        if !idr && compareBytes(block, previous, 384) == 0 {
+            run.Skipped += 1
+            return
+        }
+        if !idr {
+            const skipped = run.Skipped
+            discard unsignedGolomb(&bits, skipped)
+            run.Skipped = 0
+        }
+        const kind u32 = 25 if idr else 30
+        discard unsignedGolomb(&bits, kind)
+        discard alignBits(&bits)
+        discard copyBytes(bits.Out.Data + bits.Out.Length, block, 384)
+        discard copyBytes(previous, block, 384)
+        bits.Out.Length += 384
+        run.Coded += 1
+    }
+}
+
+fn encodeBlocks(
+    &state EncoderState,
+    &pic Picture,
+    &bits BitWriter,
+    block *u8,
+    idr bool
+) Run {
+    var run = Run {}
+    var y u32 = 0
+    var offset usize = 0
+    // SAFETY: Layout sizes the reference and RBSP for every macroblock in this picture.
+    unsafe {
+        while y < state.Layout.Rows {
+            var x u32 = 0
+            while x < state.Layout.Columns {
+                gatherBlock(&state, &pic, x, y, block)
+                encodeBlock(&bits, block, state.Reference + offset, idr, &run)
+                offset += 384
+                x += 1
+            }
+            y += 1
+        }
+    }
+    run
+}
+
+fn noteEncoded(&state EncoderState, idr bool) void {
+    state.HaveRef = true
+    if idr {
+        state.SinceIDR = 1
+        state.IdrId = state.IdrId + 1 if state.IdrId < 4294967295 else 0
+    } else {
+        state.SinceIDR += 1
+    }
+    state.FrameNum = (state.FrameNum + 1) & 15
+}
+
+fn encodeSlice(
+    &state EncoderState,
+    &pic Picture,
+    block *u8,
+    idr bool,
+    &out Sink,
+    &coded CodedPicture
+) bool {
+    if idr { state.FrameNum = 0 }
+    var bits = BitWriter {
+        Out = Sink { Data = state.Rbsp Capacity = state.Layout.RbspSize Length = 0 }
+    }
+    sliceStart(&bits, &state, idr)
+    const run = encodeBlocks(&state, &pic, &bits, block, idr)
+    if !idr && run.Coded == 0 {
+        coded = CodedPicture {}
+        return true
+    }
+    if !idr && run.Skipped > 0 { discard unsignedGolomb(&bits, run.Skipped) }
+    discard trailingBits(&bits)
+    const kind u8 = 101 if idr else 65
+    if !appendNal(&out, kind, bits.Out.Data, bits.Out.Length) return false
+    noteEncoded(&state, idr)
+    coded = CodedPicture { Len = out.Length Idr = idr Blocks = run.Coded }
+    true
+}
+
+extern c fn Encode(
+    &state EncoderState,
+    &pic Picture,
+    block *u8,
+    force bool,
+    &out Sink,
+    &coded CodedPicture
+) bool as sinty_cast_encode {
+    if out.Length > out.Capacity return false
+    if out.Capacity - out.Length < state.Layout.MaxOutput return false
+    const idr = force || !state.HaveRef || state.SinceIDR >= state.Gop
+    if idr {
+        const w = state.Width
+        const h = state.Height
+        if !Headers(w, h, &out) return false
+    }
+    encodeSlice(&state, &pic, block, idr, &out, &coded)
+}

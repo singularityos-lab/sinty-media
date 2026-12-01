@@ -1,0 +1,56 @@
+package sinty.cast
+
+import std.bytes
+import std.text
+
+extern c fn allocate(size usize) *u8 as sinty_cast_alloc
+extern c fn release(data *void) void as free
+
+struct Heap {
+    Data *u8
+    Count usize
+
+    fn take(&self) *u8 {
+        // SAFETY: the caller assumes ownership of the returned allocation.
+        unsafe {
+            const data = self.Data
+            self.Data = null<*u8>()
+            return data
+        }
+    }
+
+    fn drop(&self) void {
+        // SAFETY: Heap owns this allocation.
+        unsafe { release(self.Data) }
+    }
+}
+
+fn memory(size usize) Result<own Heap, String> {
+    // SAFETY: allocate returns size bytes or null.
+    unsafe {
+        const data = allocate(size if size != 0 else 1)
+        if isNull(data) return .Err("OutOfMemory")
+        return .Ok(own Heap { Data = data Count = size })
+    }
+}
+
+fn textMemory(value String) Result<own Heap, String> {
+    const source = bytes.FromText(value)
+    const n = text.ByteLen(value)
+    const size = usize.From(n)
+    const target = memory(size) else p { return .Err(p) }
+    source.CopyToRaw(target.Data, n) else { return .Err("OutOfMemory") }
+    .Ok($target)
+}
+
+fn cText(data *const u8, limit usize) String {
+    var count usize = 0
+    // SAFETY: caller provides a bounded string or capacity, with a NUL in that range.
+    unsafe {
+        if isNull(data) return ""
+        while count < limit && *(data + count) != 0 { count += 1 }
+    }
+    const value = bytes.CopyFromRaw(data, u64.From(count)) else { return "" }
+    const result = value.Text() else { return "" }
+    result
+}

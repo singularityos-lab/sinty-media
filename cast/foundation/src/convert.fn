@@ -1,0 +1,111 @@
+package sinty.cast
+
+struct Pixels {
+    Data *const u8
+    Stride usize
+    Width usize
+    Height usize
+    RedFirst bool
+    Invert bool
+}
+
+struct Plane {
+    Data *u8
+    Length usize
+}
+
+struct Planes {
+    Y Plane
+    U Plane
+    V Plane
+}
+
+struct Color {
+    Red i32
+    Green i32
+    Blue i32
+}
+
+fn readRGB(&input Pixels, col usize, row usize) Color {
+    const y = input.Height - 1 - row if input.Invert else row
+    const base = y * input.Stride + col * 4
+    const r usize = 0 if input.RedFirst else 2
+    const b = r ^ 2
+    // SAFETY: the caller checked the row stride and passed in a valid pixel rectangle.
+    unsafe {
+        const p = input.Data + base
+        return Color {
+            Red = i32.From(*(p + r))
+            Green = i32.From(*(p + 1))
+            Blue = i32.From(*(p + b))
+        }
+    }
+}
+
+fn luma(&input Pixels, &out Plane) void {
+    var row usize = 0
+    var i usize = 0
+    while row < input.Height {
+        var col usize = 0
+        while col < input.Width {
+            const c = readRGB(&input, col, row)
+            const n = ((c.Red * 66 + c.Green * 129 + c.Blue * 25 + 128) >> 8) + 16
+            const value = u8.From(n) else { panic("luma out of range") }
+            // SAFETY: the Y plane was checked for Width * Height pixels.
+            unsafe { *(out.Data + i) = value }
+            i += 1
+            col += 1
+        }
+        row += 1
+    }
+}
+
+fn average(&input Pixels, x usize, y usize) Color {
+    const xx = x + 1 if x + 1 < input.Width else x
+    const yy = y + 1 if y + 1 < input.Height else y
+    const a = readRGB(&input, x, y)
+    const b = readRGB(&input, xx, y)
+    const c = readRGB(&input, x, yy)
+    const d = readRGB(&input, xx, yy)
+    Color {
+        Red = (a.Red + b.Red + c.Red + d.Red) / 4
+        Green = (a.Green + b.Green + c.Green + d.Green) / 4
+        Blue = (a.Blue + b.Blue + c.Blue + d.Blue) / 4
+    }
+}
+
+fn chroma(&input Pixels, &out Planes, width usize, height usize) void {
+    var row usize = 0
+    var i usize = 0
+    while row < height {
+        var col usize = 0
+        while col < width {
+            const c = average(&input, col * 2, row * 2)
+            const cb = ((128 - c.Red * 38 - c.Green * 74 + c.Blue * 112) >> 8) + 128
+            const cr = ((128 + c.Red * 112 - c.Green * 94 - c.Blue * 18) >> 8) + 128
+            const u = u8.From(cb) else { panic("Cb out of range") }
+            const v = u8.From(cr) else { panic("Cr out of range") }
+            // SAFETY: both chroma planes were checked for width * height samples.
+            unsafe {
+                *(out.U.Data + i) = u
+                *(out.V.Data + i) = v
+            }
+            i += 1
+            col += 1
+        }
+        row += 1
+    }
+}
+
+extern c fn Convert(&input Pixels, &out Planes) bool as sinty_cast_i420 {
+    const w = input.Width
+    const h = input.Height
+    if w == 0 || h == 0 return true
+    if w > input.Stride / 4 || h > out.Y.Length / w return false
+    const cw = w / 2 + w % 2
+    const ch = h / 2 + h % 2
+    if ch > out.U.Length / cw || ch > out.V.Length / cw return false
+    luma(&input, &out.Y)
+    chroma(&input, &out, cw, ch)
+    true
+}

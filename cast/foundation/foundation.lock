@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root sinty.cast 0.1.0
+target linux
+native c sinty_cast - sha256:78c1379cd8fbcc18b59052f73027e2ce3ec396bbebe06fab835dea832e5f9ccb

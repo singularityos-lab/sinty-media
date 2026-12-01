@@ -328,48 +328,46 @@ pub fn build(b: *std.Build) void {
     }
 
     {
-        const m = b.createModule(.{ .root_source_file = b.path("cast/main.zig"), .target = target, .optimize = optimize, .link_libc = true });
-        m.addIncludePath(b.path("cast"));
-        pkgIncludes(b, m, "wayland-client");
-        m.linkSystemLibrary("wayland-client", .{});
-        pkgIncludes(b, m, "libva");
-        m.addCSourceFile(.{ .file = b.path("cast/vaenc.c"), .flags = &.{"-std=gnu11"} });
-        m.addCSourceFile(.{ .file = b.path("cast/v4l2enc.c"), .flags = &.{"-std=gnu11"} });
-        m.linkSystemLibrary("va", .{});
-        m.linkSystemLibrary("va-drm", .{});
-        const xml = b.path("protocols/wlr-screencopy-unstable-v1.xml");
-        const h = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
-        h.addFileArg(xml);
-        m.addIncludePath(h.addOutputFileArg("wlr-screencopy-unstable-v1-client-protocol.h").dirname());
-        const code = b.addSystemCommand(&.{ "wayland-scanner", "private-code" });
-        code.addFileArg(xml);
-        m.addCSourceFile(.{ .file = code.addOutputFileArg("wlr-screencopy-unstable-v1.c"), .flags = &.{} });
-        const exe = b.addExecutable(.{ .name = "sinty-cast", .root_module = m, .use_llvm = true });
-        const inst = b.addInstallArtifact(exe, .{});
-        b.step("cast", "build the output capture encoder").dependOn(&inst.step);
-        b.getInstallStep().dependOn(&inst.step);
-        const am = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
-        am.addCSourceFile(.{ .file = b.path("cast/audio.c"), .flags = &.{"-std=gnu11"} });
-        pkgIncludes(b, am, "libpipewire-0.3");
-        am.linkSystemLibrary("libpipewire-0.3", .{});
-        const audio = b.addExecutable(.{ .name = "sinty-cast-audio", .root_module = am, .use_llvm = true });
-        const ainst = b.addInstallArtifact(audio, .{});
-        b.step("cast-audio", "build the audio endpoint for projections").dependOn(&ainst.step);
-        b.getInstallStep().dependOn(&ainst.step);
-        const hm = b.createModule(.{ .root_source_file = b.path("cast/hwtest.zig"), .target = target, .optimize = optimize, .link_libc = true });
-        hm.addIncludePath(b.path("cast"));
-        pkgIncludes(b, hm, "libva");
-        hm.addCSourceFile(.{ .file = b.path("cast/vaenc.c"), .flags = &.{"-std=gnu11"} });
-        hm.addCSourceFile(.{ .file = b.path("cast/v4l2enc.c"), .flags = &.{"-std=gnu11"} });
-        hm.linkSystemLibrary("va", .{});
-        hm.linkSystemLibrary("va-drm", .{});
-        const hwtest = b.addExecutable(.{ .name = "sinty-cast-hwtest", .root_module = hm, .use_llvm = true });
-        b.step("cast-hwtest", "check the hardware H.264 encoder").dependOn(&b.addInstallArtifact(hwtest, .{}).step);
-        const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("cast/h264.zig"), .target = target, .optimize = optimize }) });
-        const tc = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("cast/convert.zig"), .target = target, .optimize = optimize }) });
-        const ts = b.step("cast-test", "test the output capture encoder");
-        ts.dependOn(&b.addRunArtifact(t).step);
-        ts.dependOn(&b.addRunArtifact(tc).step);
+        const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
+        const cast_files = [_][]const u8{
+            "cast/Makefile",                      "cast/foundation-cc.sh",                    "cast/wl.h",                      "cast/wayland.c",
+            "cast/vaenc.h",                       "cast/vaenc.c",                             "cast/v4l2enc.h",                 "cast/v4l2enc.c",
+            "cast/capture.fn",                    "cast/hardware.fn",                         "cast/native_memory.fn",          "cast/options.fn",
+            "cast/main.fn",                       "cast/hwtest.fn",                           "cast/stream.fn",                 "cast/audio.c",
+            "cast/foundation/foundation.package", "cast/foundation/foundation.lock",          "cast/foundation/src/annexb.fn",  "cast/foundation/src/bits.fn",
+            "cast/foundation/src/convert.fn",     "cast/foundation/src/encoder.fn",           "cast/foundation/src/headers.fn", "cast/foundation/src/transport.fn",
+            "cast/foundation/src/wayland.fn",     "protocols/wlr-screencopy-unstable-v1.xml",
+        };
+        const release = switch (optimize) {
+            .Debug => "-O0 -g",
+            .ReleaseSafe, .ReleaseFast => "-O2",
+            .ReleaseSmall => "-Os",
+        };
+        const targets = [_]struct { step: []const u8, name: []const u8, description: []const u8 }{
+            .{ .step = "cast", .name = "sinty-cast", .description = "build the output capture encoder" },
+            .{ .step = "cast-audio", .name = "sinty-cast-audio", .description = "build the audio endpoint for projections" },
+            .{ .step = "cast-hwtest", .name = "sinty-cast-hwtest", .description = "check the hardware H.264 encoder" },
+        };
+        for (targets) |artifact| {
+            const build_cast = b.addSystemCommand(&.{ "make", "-C", "cast", artifact.step });
+            build_cast.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
+            build_cast.addArg(b.fmt("CFLAGS={s}", .{release}));
+            if (!target.query.isNativeTriple()) {
+                const triple = target.query.zigTriple(b.allocator) catch @panic("OOM");
+                build_cast.addArg(b.fmt("CC={s} cc -target {s}", .{ b.graph.zig_exe, triple }));
+            }
+            const dir = build_cast.addPrefixedOutputDirectoryArg("BUILD_DIR=", artifact.step);
+            for (cast_files) |file| build_cast.addFileInput(b.path(file));
+            const exe = b.addInstallBinFile(dir.path(b, b.fmt("bin/{s}", .{artifact.name})), artifact.name);
+            b.step(artifact.step, artifact.description).dependOn(&exe.step);
+            if (!std.mem.eql(u8, artifact.step, "cast-hwtest")) b.getInstallStep().dependOn(&exe.step);
+        }
+        const test_cast = b.addSystemCommand(&.{ "make", "-C", "cast", "test" });
+        test_cast.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
+        _ = test_cast.addPrefixedOutputDirectoryArg("BUILD_DIR=", "cast-test");
+        for (cast_files) |file| test_cast.addFileInput(b.path(file));
+        test_cast.addFileInput(b.path("cast/tests/cast.fn"));
+        b.step("cast-test", "test the output capture encoder").dependOn(&test_cast.step);
     }
 
     {

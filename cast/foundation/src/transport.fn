@@ -1,0 +1,107 @@
+package sinty.cast
+
+import std.time
+
+extern c fn fdWrite(fd i32, data *const void, size usize) isize as write
+extern c fn fdRead(fd i32, data *void, size usize) isize as read
+
+struct PollFD {
+    FD i32
+    Events i16
+    Ready i16 = 0
+}
+
+extern c fn pollInput(fd *PollFD, size usize, delay i32) i32 as poll
+
+fn pollFDs(&fds [PollFD], delay i32) i32 {
+    // SAFETY: fds is a contiguous mutable slice of C-layout pollfd records.
+    unsafe { return pollInput(fds.pointer, len(fds), delay) }
+}
+
+fn field(value u64, shift u64) u8 {
+    const byte = u8.From((value >> shift) & 255) else { panic("invalid packet byte") }
+    byte
+}
+
+fn writeAll(fd i32, data *const u8, size usize) bool {
+    var at usize = 0
+    // SAFETY: the caller provided size readable bytes for the duration of the write.
+    unsafe {
+        while at < size {
+            const n = fdWrite(fd, data + at, size - at)
+            if n <= 0 return false
+            const sent = usize.From(n) else { return false }
+            at += sent
+        }
+    }
+    true
+}
+
+fn sendPacket(fd i32, header [u8], data *const u8, size usize) bool {
+    // SAFETY: header is the local encoded header. Payload is readable for size bytes.
+    unsafe {
+        const head = header.pointer
+        return writeAll(fd, head, len(header)) && writeAll(fd, data, size)
+    }
+}
+
+extern c fn SendPacket(
+    fd i32,
+    pts u64,
+    flags u8,
+    data *const u8,
+    size usize
+) bool as sinty_cast_send {
+    const n = u32.From(size) else { return false }
+    const length = u64.From(n)
+    const header [13]u8 = [
+        field(length, 24), field(length, 16), field(length, 8), field(length, 0),
+        field(pts, 56), field(pts, 48), field(pts, 40), field(pts, 32),
+        field(pts, 24), field(pts, 16), field(pts, 8), field(pts, 0), flags
+    ]
+    sendPacket(fd, header, data, size)
+}
+
+fn wantsKey(data *const u8, size usize) bool {
+    var i usize = 0
+    // SAFETY: size is the number of bytes returned by read.
+    unsafe {
+        while i < size {
+            if *(data + i) == 107 return true
+            i += 1
+        }
+    }
+    false
+}
+
+fn readControl(fd i32, &buffer [u8]) i32 {
+    var result i32 = 0
+    var descriptors [1]PollFD = [PollFD { FD = fd Events = 1 }]
+    // SAFETY: descriptors contains one pollfd, and buffer is writable for its full length.
+    unsafe {
+        while pollFDs(&descriptors, 0) > 0 {
+            const p = descriptors[0]
+            if (p.Ready & 24) != 0 && (p.Ready & 1) == 0 return -1
+            const data = buffer.pointer
+            const got = fdRead(fd, data, len(buffer))
+            if got <= 0 return -1
+            const n = usize.From(got) else { return -1 }
+            if wantsKey(data, n) { result = 1 }
+        }
+    }
+    result
+}
+
+extern c fn ReadControl(fd i32) i32 as sinty_cast_read_control {
+    var raw [64]u8 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    readControl(fd, &raw)
+}
+
+extern c fn MonotonicUS() u64 as sinty_cast_monotonic_us {
+    time.MonotonicNow().Nanoseconds() / 1000
+}

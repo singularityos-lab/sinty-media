@@ -1,0 +1,93 @@
+package sinty.cast
+
+import std.io
+import std.text
+
+fn waitInterval(last u64, interval u64) bool {
+    if last == 0 return false
+    const now = MonotonicUS()
+    if now - last >= interval return false
+    const ms = (interval - (now - last)) / 1000 + 1
+    const delay = i32.From(ms) else { panic("frame interval") }
+    var input [1]PollFD = [PollFD { FD = 0 Events = 1 }]
+    discard pollFDs(&input, delay)
+    true
+}
+
+struct Clock {
+    Start u64
+    Last u64 = 0
+    Interval u64
+}
+
+fn captureAndEncode(
+    &session Capture,
+    &stream Stream,
+    &config Options,
+    &clock Clock
+) Result<bool, String> {
+    var offered = Frame {}
+    const pending = captureFrame(&session, &offered) else p {
+        return .Err(captureError(p, config.Output))
+    }
+    var request = pending
+    if resized(&stream, &offered) {
+        const started = startStream(&session, &config, &stream, &offered) else p {
+            return .Err(p)
+        }
+        if !started return .Ok(false)
+    }
+    stream.Frame = offered
+    const buffer = stream.Buffer
+    const force = stream.Control.ForceKey
+    copyCapture(&session, &request, buffer, force)
+    const display = session.Display
+    const ready = WaitReady(display, 0, &offered, &stream.Control)
+    if ready == -2 return .Ok(false)
+    if ready == -1 return .Err("compositor connection lost")
+    if ready == 0 return .Ok(true)
+    stream.Frame = offered
+    clock.Last = MonotonicUS()
+    const pts = clock.Last - clock.Start
+    encodeFrame(&stream, &config, pts)
+}
+
+fn runCast(&config Options) Result<void, String> {
+    const wanted = textMemory(config.Output) else p { return .Err(p) }
+    const attached = openCapture(wanted.Data, wanted.Count) else p {
+        return .Err(captureError(p, config.Output))
+    }
+    var connection = attached
+    var stream = newStream()
+    const fps = config.FPS
+    const second u64 = 1000000
+    var clock = Clock { Start = MonotonicUS() Interval = second / fps }
+    while true {
+        const control = ReadControl(0)
+        if control < 0 return .Ok
+        if control == 1 { stream.Control.ForceKey = true }
+        if waitInterval(clock.Last, clock.Interval) continue
+        const next = captureAndEncode(&connection, &stream, &config, &clock) else p {
+            return .Err(p)
+        }
+        if !next return .Ok
+    }
+    .Ok
+}
+
+fn main(args [String]) i32 {
+    const parsed = parseOptions(args) else p {
+        if text.Equal(p, "InvalidCharacter") || text.Equal(p, "Overflow") {
+            discard io.WriteStderrText("error: " + p + "\n")
+        } else {
+            status(p)
+        }
+        return 1
+    }
+    var config = parsed
+    runCast(&config) else p {
+        status(p)
+        return 1
+    }
+    0
+}

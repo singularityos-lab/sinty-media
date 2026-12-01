@@ -1,0 +1,63 @@
+package sinty.cast
+
+struct BitWriter {
+    Out Sink
+    Acc u32 = 0
+    Used u32 = 0
+}
+
+fn bit(&out BitWriter, value u32) bool {
+    out.Acc = (out.Acc << 1) | (value & 1)
+    out.Used += 1
+    if out.Used == 8 {
+        const octet = u8.From(out.Acc) else { panic("invalid bit accumulator") }
+        if !putByte(&out.Out, octet) return false
+        out.Acc = 0
+        out.Used = 0
+    }
+    true
+}
+
+fn putBits(&out BitWriter, value u64, count u32) bool {
+    var n = count
+    while n > 0 {
+        n -= 1
+        const shifted = u32.From((value >> u64.From(n)) & 1) else { panic("invalid bit") }
+        if !bit(&out, shifted) return false
+    }
+    true
+}
+
+fn bitWidth(value u64) u32 {
+    var n = value
+    var width u32 = 0
+    while n != 0 {
+        n = n >> 1
+        width += 1
+    }
+    width
+}
+
+fn unsignedGolomb(&out BitWriter, value u32) bool {
+    const n = u64.From(value) + 1
+    const width = bitWidth(n)
+    putBits(&out, 0, width - 1) && putBits(&out, n, width)
+}
+
+fn signedGolomb(&out BitWriter, value i32) bool {
+    const n = i64.From(value)
+    var mapped = n * -2
+    if n > 0 { mapped = n * 2 - 1 }
+    const code = u32.From(mapped) else { return false }
+    unsignedGolomb(&out, code)
+}
+
+fn alignBits(&out BitWriter) bool {
+    if out.Used == 0 return true
+    const rest u32 = 8 - out.Used
+    putBits(&out, 0, rest)
+}
+
+fn trailingBits(&out BitWriter) bool {
+    bit(&out, 1) && alignBits(&out)
+}

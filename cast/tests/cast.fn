@@ -1,0 +1,122 @@
+package sinty.cast
+
+fn matches(data *const u8, size usize, wanted [u8]) bool {
+    if size != len(wanted) return false
+    // SAFETY: data spans size bytes and the slice has that same length.
+    unsafe { return compareBytes(data, wanted.pointer, size) == 0 }
+}
+
+fn convertPair(input [u8], &y [u8], &u [u8], &v [u8]) bool {
+    // SAFETY: both pixels and all destination planes have their declared sizes.
+    unsafe {
+        var pixels = Pixels {
+            Data = input.pointer Stride = 8 Width = 2 Height = 1 RedFirst = false Invert = false
+        }
+        var planes = Planes {
+            Y = Plane { Data = y.pointer Length = 2 }
+            U = Plane { Data = u.pointer Length = 1 }
+            V = Plane { Data = v.pointer Length = 1 }
+        }
+        return Convert(&pixels, &planes)
+    }
+}
+
+test "white and black" {
+    const input [8]u8 = [255, 255, 255, 0, 0, 0, 0, 0]
+    var y [2]u8 = [0, 0]
+    var u [1]u8 = [0]
+    var v [1]u8 = [0]
+    expect(convertPair(input, &y, &u, &v))
+    expect(y[0] == 235 && y[1] == 16 && u[0] == 128 && v[0] == 128)
+}
+
+fn extract(input [u8], output Heap) usize {
+    // SAFETY: input and output are the two disjoint spans passed to the extractor.
+    unsafe { return ParameterSets(input.pointer, len(input), output.Data, output.Count) }
+}
+
+test "parameter sets are split from a coded frame" {
+    const input [24]u8 = [
+        0, 0, 0, 1, 9, 240, 0, 0, 0, 1, 103, 1, 2, 0, 0, 1, 104, 3, 0, 0, 1, 101, 9, 9
+    ]
+    const wanted [12]u8 = [0, 0, 0, 1, 103, 1, 2, 0, 0, 1, 104, 3]
+    const output = memory(32) else { panic("test buffer") }
+    const n = extract(input, output)
+    expect(matches(output.Data, n, wanted))
+}
+
+test "exp-golomb" {
+    const raw = memory(8) else { panic("test buffer") }
+    var writer = BitWriter { Out = Sink { Data = raw.Data Capacity = raw.Count Length = 0 } }
+    expect(unsignedGolomb(&writer, 0))
+    expect(unsignedGolomb(&writer, 1))
+    expect(unsignedGolomb(&writer, 2))
+    expect(unsignedGolomb(&writer, 3))
+    expect(bit(&writer, 0))
+    const wanted [1]u8 = [166]
+    expect(matches(raw.Data, writer.Out.Length, wanted))
+    expect(writer.Used == 5)
+}
+
+fn filled(size usize, value u8) own Heap {
+    const result = memory(size) else { panic("test buffer") }
+    // SAFETY: memory allocated exactly size writable bytes.
+    unsafe {
+        var at usize = 0
+        while at < size {
+            *(result.Data + at) = value
+            at += 1
+        }
+    }
+    result
+}
+
+fn encodeTestFrame(&state EncoderState, &picture Picture, scratch *u8, output Heap) CodedPicture {
+    var sink = Sink { Data = output.Data Capacity = output.Count Length = 0 }
+    var coded = CodedPicture {}
+    expect(Encode(&state, &picture, scratch, false, &sink, &coded))
+    coded
+}
+
+test "unchanged pictures do not consume frame numbers" {
+    var layout = EncoderLayout {}
+    expect(Layout(32, 32, &layout))
+    const ref = filled(layout.RefSize, 0)
+    const rbsp = filled(layout.RbspSize, 0)
+    const scratch = filled(384, 0)
+    const output = filled(layout.MaxOutput, 0)
+    const y = filled(1024, 100)
+    const u = filled(256, 128)
+    const v = filled(256, 128)
+    var state = EncoderState {
+        Width = 32 Height = 32 Gop = 30 Layout = layout Reference = ref.Data Rbsp = rbsp.Data
+    }
+    var picture = Picture {
+        Y = SamplePlane { Data = y.Data Stride = 32 }
+        U = SamplePlane { Data = u.Data Stride = 16 }
+        V = SamplePlane { Data = v.Data Stride = 16 }
+    }
+    const first = encodeTestFrame(&state, &picture, scratch.Data, output)
+    expect(first.Idr && state.FrameNum == 1)
+    const repeated = encodeTestFrame(&state, &picture, scratch.Data, output)
+    expect(repeated.Len == 0 && state.FrameNum == 1)
+    // SAFETY: the luma buffer spans 1024 writable bytes.
+    unsafe { *y.Data = 7 }
+    const changed = encodeTestFrame(&state, &picture, scratch.Data, output)
+    expect(changed.Len > 0 && !changed.Idr && changed.Blocks == 1)
+    expect(state.FrameNum == 2)
+}
+
+fn emitTestNal(input [u8], &sink Sink) bool {
+    // SAFETY: input and output occupy separate buffers of the declared size.
+    unsafe { return EmitNal(input.pointer, len(input), 101, &sink) }
+}
+
+test "emulation prevention" {
+    const input [6]u8 = [0, 0, 1, 0, 0, 0]
+    const wanted [13]u8 = [0, 0, 0, 1, 101, 0, 0, 3, 1, 0, 0, 3, 0]
+    const output = memory(16) else { panic("test buffer") }
+    var sink = Sink { Data = output.Data Capacity = output.Count Length = 0 }
+    expect(emitTestNal(input, &sink))
+    expect(matches(output.Data, sink.Length, wanted))
+}

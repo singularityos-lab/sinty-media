@@ -1,0 +1,282 @@
+package sinty.cast
+
+
+extern c fn displayOpen(name *const u8) *void as wl_display_connect
+extern c fn displayClose(display *void) void as wl_display_disconnect
+extern c fn roundtrip(display *void) i32 as wl_display_roundtrip
+extern c fn displayDispatch(display *void) i32 as wl_display_dispatch
+
+extern c fn registryBegin(display *void, &state Discovery) *void as sinty_cast_registry_begin
+extern c fn registryStop(registry *void) void as sinty_cast_registry_stop
+extern c fn registryEnd(registry *void) void as sinty_cast_registry_end
+extern c fn bindShm(registry *void, id u32, version u32) *void as sinty_cast_bind_shm
+extern c fn bindCapture(registry *void, id u32, version u32) *void as sinty_cast_bind_capture
+extern c fn bindOutput(
+    registry *void,
+    id u32,
+    version u32,
+    rank u32
+) *void as sinty_cast_bind_output
+extern c fn shmEnd(shm *void) void as sinty_cast_shm_end
+extern c fn captureEnd(manager *void) void as sinty_cast_capture_end
+extern c fn frameBegin(manager *void, output *void, &state Frame) *void as sinty_cast_frame_begin
+extern c fn frameCopy(frame *void, buffer *void, damage bool) void as sinty_cast_frame_copy
+extern c fn frameEnd(frame *void) void as sinty_cast_frame_end
+
+struct Discovery {
+    Wanted *const u8
+    WantedLength usize
+    Outputs u32 = 0
+    Rank u32 = 0
+    Output *void
+    Manager *void
+    Shm *void
+    Version u32 = 0
+}
+
+struct Capture {
+    Display *void
+    Registry *void
+    Output *void
+    Manager *void
+    Shm *void
+    Version u32
+
+    fn drop(&self) void {
+        // SAFETY: Capture owns all non-null Wayland objects below.
+        unsafe {
+            if !isNull(self.Manager) { captureEnd(self.Manager) }
+            if !isNull(self.Shm) { shmEnd(self.Shm) }
+            if !isNull(self.Registry) { registryEnd(self.Registry) }
+            displayClose(self.Display)
+        }
+    }
+}
+
+enum CaptureError {
+    NoDisplay
+    Disconnect
+    NoCapture
+    NoShm
+    NoOutput
+    NoBuffer
+    BadBuffer
+    NoFormat
+    Failed
+}
+
+extern c fn RegistryEvent(
+    &state Discovery,
+    registry *void,
+    id u32,
+    name String,
+    version u32
+) void as sinty_cast_registry_event {
+    var selected = Global {}
+    const count = usize.From(state.Outputs)
+    ClassifyGlobal(name, version, count, &selected)
+    // SAFETY: the live listener owns registry for the whole callback.
+    unsafe {
+        if selected.Kind == 1 { state.Shm = bindShm(registry, id, selected.Version) }
+        if selected.Kind == 2 {
+            const output = bindOutput(registry, id, selected.Version, state.Outputs)
+            if !isNull(output) { state.Outputs += 1 }
+        }
+        if selected.Kind == 3 {
+            state.Manager = bindCapture(registry, id, selected.Version)
+            state.Version = selected.Version
+        }
+    }
+}
+
+extern c fn NameEvent(
+    &state Discovery,
+    output *void,
+    rank u32,
+    name *const u8,
+    size usize
+) void as sinty_cast_name_event {
+    const n usize = 64 if size > 64 else size
+    if n != state.WantedLength || rank < state.Rank return
+    // SAFETY: the live output name spans size bytes and state holds its requested name.
+    unsafe {
+        if compareBytes(name, state.Wanted, n) != 0 return
+    }
+    state.Output = output
+    state.Rank = rank
+}
+
+fn findOutput(
+    display *void,
+    &found Discovery,
+    &session Capture
+) Result<void, CaptureError> {
+    // SAFETY: display is live and found stays alive until registryStop detaches its callbacks.
+    unsafe {
+        const registry = registryBegin(display, &found)
+        if isNull(registry) return .Err(.Disconnect)
+        session.Registry = registry
+        const ok = roundtrip(display) >= 0 && roundtrip(display) >= 0
+        registryStop(registry)
+        session.Manager = found.Manager
+        session.Shm = found.Shm
+        if !ok return .Err(.Disconnect)
+    }
+    if isNull(found.Manager) return .Err(.NoCapture)
+    if isNull(found.Shm) return .Err(.NoShm)
+    if isNull(found.Output) return .Err(.NoOutput)
+    session.Output = found.Output
+    session.Version = found.Version
+    .Ok
+}
+
+fn openCapture(wanted *const u8, length usize) Result<own Capture, CaptureError> {
+    // SAFETY: wanted is live during both discovery roundtrips.
+    unsafe {
+        const display = displayOpen(null<*const u8>())
+        if isNull(display) return .Err(.NoDisplay)
+        var session = own Capture {
+            Display = display Registry = null<*void>() Manager = null<*void>()
+            Output = null<*void>() Shm = null<*void>() Version = 0
+        }
+        var found = Discovery {
+            Wanted = wanted WantedLength = length Output = null<*void>()
+            Manager = null<*void>() Shm = null<*void>()
+        }
+        findOutput(display, &found, &session) else p { return .Err(p) }
+        return .Ok($session)
+    }
+}
+
+struct PendingFrame {
+    Object *void
+
+    fn drop(&self) void {
+        // SAFETY: Object is the one owned frame request.
+        unsafe { frameEnd(self.Object) }
+    }
+}
+
+fn captureFrame(&session Capture, &offered Frame) Result<own PendingFrame, CaptureError> {
+    offered = Frame {}
+    // SAFETY: offered stays alive until the pending request is destroyed.
+    unsafe {
+        const raw = frameBegin(session.Manager, session.Output, &offered)
+        if isNull(raw) return .Err(.Failed)
+        const pending = own PendingFrame { Object = raw }
+        while !offered.Done && !offered.Failed {
+            if displayDispatch(session.Display) < 0 return .Err(.Disconnect)
+        }
+        if offered.Failed return .Err(.Failed)
+        if !SupportsFormat(offered.Format) return .Err(.NoFormat)
+        return .Ok($pending)
+    }
+}
+
+extern c fn allocateFD(name *const u8, flags u32) i32 as memfd_create
+extern c fn resizeFD(fd i32, size i64) i32 as ftruncate
+extern c fn closeFD(fd i32) i32 as close
+extern c fn mapBuffer(fd i32, size usize) *u8 as sinty_cast_map_buffer
+extern c fn unmapBuffer(pixels *void, size usize) i32 as munmap
+extern c fn poolBuffer(
+    shm *void,
+    fd i32,
+    size i32,
+    width i32,
+    height i32,
+    stride i32,
+    format u32
+) *void as sinty_cast_pool_buffer
+extern c fn bufferEnd(buffer *void) void as sinty_cast_buffer_end
+
+struct BufferLayout {
+    Width i32
+    Height i32
+    Stride i32
+    Size i32
+    Format u32
+}
+
+struct CaptureBuffer {
+    Pixels *u8
+    Proxy *void
+    Length usize
+
+    fn detach(&self) void {
+        // SAFETY: Called only after transferring the proxy and pixels to the stream.
+        unsafe {
+            self.Proxy = null<*void>()
+            self.Pixels = null<*u8>()
+        }
+    }
+
+    fn drop(&self) void {
+        // SAFETY: this buffer owns its Wayland proxy and mapping.
+        unsafe {
+            if !isNull(self.Proxy) { bufferEnd(self.Proxy) }
+            if !isNull(self.Pixels) { discard unmapBuffer(self.Pixels, self.Length) }
+        }
+    }
+}
+
+fn bufferLayout(&frame Frame) Result<BufferLayout, CaptureError> {
+    const w = i32.From(frame.Width) else { return .Err(.BadBuffer) }
+    const h = i32.From(frame.Height) else { return .Err(.BadBuffer) }
+    const stride = i32.From(frame.Stride) else { return .Err(.BadBuffer) }
+    const length = i32.From(u64.From(frame.Stride) * u64.From(frame.Height)) else {
+        return .Err(.BadBuffer)
+    }
+    if w == 0 || h == 0 || w > stride / 4 return .Err(.BadBuffer)
+    .Ok(BufferLayout { Width = w Height = h Stride = stride Size = length Format = frame.Format })
+}
+
+fn allocateCaptureMemory(size i32) Result<i32, CaptureError> {
+    // SAFETY: the memfd accepts a process-lifetime literal name.
+    unsafe {
+        const fd = allocateFD(cString("sinty-cast"), 1)
+        if fd < 0 return .Err(.NoBuffer)
+        if resizeFD(fd, i64.From(size)) != 0 {
+            discard closeFD(fd)
+            return .Err(.NoBuffer)
+        }
+        return .Ok(fd)
+    }
+}
+
+fn createCaptureBuffer(
+    &session Capture,
+    &frame Frame
+) Result<own CaptureBuffer, CaptureError> {
+    const cfg = bufferLayout(&frame) else p { return .Err(p) }
+    const fd = allocateCaptureMemory(cfg.Size) else p { return .Err(p) }
+    const size = usize.From(cfg.Size) else { return .Err(.BadBuffer) }
+    // SAFETY: fd is an open memfd sized for the mapping and Wayland pool.
+    unsafe {
+        const data = mapBuffer(fd, size)
+        if isNull(data) {
+            discard closeFD(fd)
+            return .Err(.BadBuffer)
+        }
+        const proxy = poolBuffer(
+            session.Shm, fd, cfg.Size, cfg.Width, cfg.Height, cfg.Stride, cfg.Format
+        )
+        discard closeFD(fd)
+        if isNull(proxy) {
+            discard unmapBuffer(data, size)
+            return .Err(.BadBuffer)
+        }
+        return .Ok(own CaptureBuffer { Pixels = data Proxy = proxy Length = size })
+    }
+}
+
+fn copyCapture(
+    &session Capture,
+    &request PendingFrame,
+    buffer *void,
+    force bool
+) void {
+    // SAFETY: request and buffer keep both proxies alive for the Wayland request.
+    unsafe {
+        frameCopy(request.Object, buffer, !force && session.Version >= 2)
+    }
+}
