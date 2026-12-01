@@ -14,7 +14,6 @@ const libs = [_]Lib{
     .{ .name = "gsttag-1.0", .root = "gst/tag.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "zlib" }, .deps = &.{} },
     .{ .name = "gstaudio-1.0", .root = "gst/audio.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-tag-1.0", "m" }, .deps = &.{} },
     .{ .name = "gstapp-1.0", .root = "gst/app.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0" }, .deps = &.{} },
-    .{ .name = "gstallocators-1.0", .root = "gst/allocators.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "libdrm" }, .deps = &.{} },
     .{ .name = "gstcontroller-1.0", .root = "gst/controller.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "m" }, .deps = &.{} },
     .{ .name = "gstnet-1.0", .root = "gst/net.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gio-2.0", "gstreamer-1.0" }, .deps = &.{} },
     .{ .name = "gstriff-1.0", .root = "gst/riff.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-audio-1.0", "gstreamer-tag-1.0" }, .deps = &.{} },
@@ -143,6 +142,43 @@ pub fn build(b: *std.Build) void {
         tm.addOptions("config", config);
         const t = b.addTest(.{ .root_module = tm, .use_llvm = true });
         test_step.dependOn(&b.addRunArtifact(t).step);
+    }
+
+    {
+        const path = "gst/allocators/foundation";
+        const run = b.addSystemCommand(&.{ "make", "-C", path });
+        run.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
+        nativeTarget(b, run, target);
+        const inputs = [_][]const u8{
+            "Makefile",   "foundation.package", "foundation.lock", "src/fd.fn",      "src/dmabuf.fn",
+            "src/drm.fn", "src/phys.fn",        "src/shared.fn",   "src/udmabuf.fn",
+        };
+        for (inputs) |file| run.addFileInput(b.path(b.pathJoin(&.{ path, file })));
+        run.addFileInput(b.path("tools/foundation-cc.sh"));
+        const out = run.addPrefixedOutputDirectoryArg("BUILD_DIR=", "allocators");
+        const root = b.createModule(.{ .target = target, .optimize = optimize, .pic = true, .link_libc = true });
+        root.addObjectFile(out.path(b, "lib/libsinty_allocators.a"));
+        for ([_][]const u8{ "fd", "drm", "shared", "udmabuf" }) |source| {
+            root.addCSourceFile(.{
+                .file = b.path(b.fmt("{s}/native/{s}.c", .{ path, source })),
+                .flags = &.{"-std=gnu11"},
+            });
+        }
+        pkgIncludes(b, root, "libdrm");
+        for ([_][]const u8{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "drm", "m" }) |system| {
+            root.linkSystemLibrary(system, .{});
+        }
+        const allocator = b.addLibrary(.{
+            .name = "gstallocators-1.0",
+            .linkage = .dynamic,
+            .version = .{ .major = 0, .minor = 2802, .patch = 0 },
+            .root_module = root,
+            .use_llvm = true,
+        });
+        allocator.setVersionScript(b.path(path ++ "/native/exports.map"));
+        const inst = b.addInstallArtifact(allocator, .{});
+        b.step("allocators", "build the GStreamer allocators library").dependOn(&inst.step);
+        b.getInstallStep().dependOn(&inst.step);
     }
 
     const vp9_mod = b.createModule(.{ .root_source_file = b.path("plugins/va/vp9.zig"), .target = target, .optimize = optimize });

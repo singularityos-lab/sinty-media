@@ -1,0 +1,34 @@
+package sinty.allocators
+
+extern c fn physInterface(allocator *void) *void as sinty_phys_interface
+extern c fn hasAddress(interface *void) i32 as sinty_phys_has_address
+extern c fn getAddress(interface *void, allocator *void, memory *void) usize as sinty_phys_address
+
+extern c fn IsPhys(memory *void) i32 as gst_is_phys_memory {
+    if isNull(memory) return 0
+    const allocator = infoOf(memory).Allocator
+    if isNull(allocator) return 0
+    // SAFETY: GstMemory retains its allocator during type inspection.
+    unsafe {
+        if !isNull(physInterface(allocator)) return 1
+        return 0
+    }
+}
+
+extern c fn PhysAddress(memory *void) usize as gst_phys_memory_get_phys_addr {
+    // SAFETY: the memory and its allocator remain alive during interface dispatch.
+    unsafe {
+        const name = cString("gst_phys_memory_get_phys_addr")
+        if IsPhys(memory) == 0 {
+            critical(name, cString("gst_is_phys_memory (mem)"))
+            return 0
+        }
+        const allocator = infoOf(memory).Allocator
+        const interface = physInterface(allocator)
+        if hasAddress(interface) == 0 {
+            critical(name, cString("iface->get_phys_addr != NULL"))
+            return 0
+        }
+        return getAddress(interface, allocator, memory)
+    }
+}

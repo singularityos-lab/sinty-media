@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root sinty.allocators 0.1.0
+target linux
+native c sinty_allocators - sha256:61f5bd7e471bed6003271f714693327f28421f97b2689e50f22cb2560e38bf26

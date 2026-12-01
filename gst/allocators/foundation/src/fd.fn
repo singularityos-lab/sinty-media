@@ -1,0 +1,301 @@
+package sinty.allocators
+
+struct Memory {
+    Parent *void
+    Allocator *void
+    Max usize
+    Alignment usize
+    Offset usize
+    Size usize
+    Flags u32
+}
+
+struct FD {
+    Number i32
+    Flags u32
+    Address *void
+    Protection i32 = 0
+    Count i32 = 0
+}
+
+extern c fn memoryInfo(memory *void, &info Memory) void as sinty_memory_info
+extern c fn fdState(memory *void) *FD as sinty_fd_state
+extern c fn lock(memory *void) void as sinty_fd_lock
+extern c fn unlock(memory *void) void as sinty_fd_unlock
+extern c fn release(memory *void) void as sinty_fd_release
+extern c fn warnMapped(memory *void) void as sinty_fd_warn_mapped
+extern c fn fdInstance(allocator *void) i32 as sinty_fd_instance
+extern c fn newFDMemory(
+    &info Memory,
+    fd i32,
+    flags u32
+) *void as sinty_fd_memory_new
+
+extern c fn mapFD(fd i32, size usize, protection i32, flags i32) *void as sinty_fd_mmap
+extern c fn unmapFD(address *void, size usize) i32 as munmap
+extern c fn protectFD(address *void, size usize, protection i32) i32 as mprotect
+extern c fn closeFD(fd i32) i32 as close
+extern c fn critical(name *const u8, test *const u8) void as sinty_allocator_critical
+
+fn infoOf(memory *void) Memory {
+    // SAFETY: the allocator callback holds a live GstMemory.
+    unsafe {
+        var info = Memory { Parent = null<*void>() Allocator = null<*void>()
+            Max = 0 Alignment = 0 Offset = 0 Size = 0 Flags = 0 }
+        memoryInfo(memory, &info)
+        return info
+    }
+}
+
+fn rootMemory(memory *void) *void {
+    var root = memory
+    while true {
+        const info = infoOf(root)
+        if isNull(info.Parent) return root
+        root = info.Parent
+    }
+    root
+}
+
+fn mappingProtection(flags u32) i32 {
+    const read i32 = 1 if (flags & 1) != 0 else 0
+    const write i32 = 2 if (flags & 2) != 0 else 0
+    read | write
+}
+
+fn existingMap(state *FD, size usize, protection i32) *void {
+    // SAFETY: the caller holds the root memory's mapping lock.
+    unsafe {
+        const address = (*state).Address
+        if ((*state).Protection & protection) == protection {
+            (*state).Count += 1
+            return address
+        }
+        if ((*state).Flags & 1) == 0 || (*state).Count != 0 return null<*void>()
+        if protectFD(address, size, protection) != 0 return null<*void>()
+        setProtection(state, protection)
+        setCount(state, 1)
+        return address
+    }
+}
+
+fn setCount(state *FD, count i32) void {
+    // SAFETY: the caller holds the root memory's mapping lock.
+    unsafe { (*state).Count = count }
+}
+
+fn setProtection(state *FD, protection i32) void {
+    // SAFETY: the caller holds the root memory's mapping lock.
+    unsafe { (*state).Protection = protection }
+}
+
+fn mapRoot(memory *void, size usize, protection i32) *void {
+    // SAFETY: the caller holds the root memory's mapping lock.
+    unsafe {
+        const state = fdState(memory)
+        if !isNull((*state).Address) return existingMap(state, size, protection)
+        const fd = (*state).Number
+        if fd == -1 return null<*void>()
+        const private = ((*state).Flags & 2) != 0
+        const flags i32 = 2 if private else 1
+        const address = mapFD(fd, size, protection, flags)
+        if isNull(address) return address
+        setAddress(state, address)
+        setProtection(state, protection)
+        setCount(state, (*state).Count + 1)
+        return address
+    }
+}
+
+extern c fn FDMap(memory *void, size usize, flags u32) *void as sinty_fd_map {
+    discard size
+    const root = rootMemory(memory)
+    const length = infoOf(root).Max
+    // SAFETY: the root owns its native lock for the duration of this call.
+    unsafe {
+        lock(root)
+        const result = mapRoot(root, length, mappingProtection(flags))
+        unlock(root)
+        return result
+    }
+}
+
+fn setAddress(state *FD, address *void) void {
+    // SAFETY: the caller holds the root memory mapping lock.
+    unsafe { (*state).Address = address }
+}
+
+fn clearMap(state *FD) void {
+    // SAFETY: the caller holds the root memory's mapping lock.
+    unsafe { (*state).Address = null<*void>() }
+}
+
+fn unmapRoot(memory *void, size usize) void {
+    // SAFETY: the caller holds the root memory's mapping lock.
+    unsafe {
+        const state = fdState(memory)
+        const keep = ((*state).Flags & 1) != 0
+        const address = (*state).Address
+        if keep || !isNull(address) {
+            (*state).Count -= 1
+            if !keep && (*state).Count == 0 {
+                discard unmapFD(address, size)
+                clearMap(state)
+                setProtection(state, 0)
+            }
+        }
+    }
+}
+
+extern c fn FDUnmap(memory *void) void as sinty_fd_unmap {
+    const root = rootMemory(memory)
+    const length = infoOf(root).Max
+    // SAFETY: the root owns its native lock for the duration of this call.
+    unsafe {
+        lock(root)
+        unmapRoot(root, length)
+        unlock(root)
+    }
+}
+
+extern c fn FDFree(memory *void) void as sinty_fd_free {
+    // SAFETY: GstMemory has reached its final reference.
+    unsafe {
+        const info = infoOf(memory)
+        const state = fdState(memory)
+        const address = (*state).Address
+        const flags = (*state).Flags
+        if !isNull(address) {
+            if (flags & 1) == 0 { warnMapped(memory) }
+            discard unmapFD(address, info.Max)
+        }
+        const fd = (*state).Number
+        if fd >= 0 && isNull(info.Parent) && (flags & 4) == 0 { discard closeFD(fd) }
+        release(memory)
+    }
+}
+
+fn shareOffset(start usize, offset isize) Result<usize, bool> {
+    if offset < 0 {
+        const previous = usize.From(-(offset + 1)) else { return .Err(false) }
+        if previous >= start return .Err(false)
+        return .Ok(start - previous - 1)
+    }
+    const distance = usize.From(offset) else { return .Err(false) }
+    const absolute = start + distance
+    if absolute < start return .Err(false)
+    .Ok(absolute)
+}
+
+fn sharedSize(length isize, end usize, start usize, max usize) Result<usize, bool> {
+    if start > max return .Err(false)
+    if length == -1 {
+        if start > end return .Err(false)
+        return .Ok(end - start)
+    }
+    const size = usize.From(length) else { return .Err(false) }
+    if size > max - start return .Err(false)
+    .Ok(size)
+}
+
+extern c fn FDShare(memory *void, offset isize, length isize) *void as sinty_fd_share {
+    const info = infoOf(memory)
+    const start = shareOffset(info.Offset, offset) else { return noMemory() }
+    const size = sharedSize(length, info.Offset + info.Size, start, info.Max) else {
+        return noMemory()
+    }
+    const root = rootMemory(memory)
+    const parent = infoOf(root)
+    var shared = info
+    shared.Parent = root
+    shared.Flags = parent.Flags | 2
+    shared.Offset = start
+    shared.Size = size
+    // SAFETY: memory remains alive while a child GstMemory acquires its parent.
+    unsafe { return newFDMemory(&shared, (*fdState(memory)).Number, 0) }
+}
+
+extern c fn FDSpan(
+    first *void,
+    second *void,
+    offset *usize
+) i32 as sinty_fd_span {
+    if GetFD(first) != GetFD(second) return 0
+    const a = infoOf(first)
+    const b = infoOf(second)
+    if a.Offset + a.Size != b.Offset return 0
+    // SAFETY: GStreamer supplies an optional writable offset.
+    unsafe {
+        if !isNull(offset) && !isNull(a.Parent) { *offset = a.Offset - infoOf(a.Parent).Offset }
+    }
+    1
+}
+
+fn noMemory() *void {
+    // SAFETY: null signals an unsuccessful allocation.
+    unsafe { return null<*void>() }
+}
+
+extern c fn AllocFD(
+    allocator *void,
+    fd i32,
+    max usize,
+    offset usize,
+    size usize,
+    flags u32
+) *void as gst_fd_allocator_alloc_full {
+    // SAFETY: valid allocators are retained by GstMemory during initialization.
+    unsafe {
+        if fdInstance(allocator) == 0 {
+            critical(
+                cString("gst_fd_allocator_alloc_full"), cString("GST_IS_FD_ALLOCATOR (allocator)")
+            )
+            return noMemory()
+        }
+        if offset > max || size > max - offset {
+            critical(cString("gst_fd_allocator_alloc_full"), cString("offset + size <= maxsize"))
+            return noMemory()
+        }
+        var info = Memory { Parent = null<*void>() Allocator = allocator
+            Max = max Alignment = 0 Offset = offset Size = size Flags = 0 }
+        return newFDMemory(&info, fd, flags)
+    }
+}
+
+extern c fn AllocateFD(
+    allocator *void,
+    fd i32,
+    size usize,
+    flags u32
+) *void as gst_fd_allocator_alloc {
+    // SAFETY: the caller keeps the allocator pointer live during this call.
+    unsafe { return AllocFD(allocator, fd, size, 0, size, flags) }
+}
+
+extern c fn IsFD(memory *void) i32 as gst_is_fd_memory {
+    // SAFETY: this validates null before reading memory info.
+    unsafe {
+        if isNull(memory) {
+            critical(cString("gst_is_fd_memory"), cString("mem != NULL"))
+            return 0
+        }
+        return fdInstance(infoOf(memory).Allocator)
+    }
+}
+
+extern c fn GetFD(memory *void) i32 as gst_fd_memory_get_fd {
+    // SAFETY: the accessor validates the pointer and allocator type before casting.
+    unsafe {
+        if isNull(memory) {
+            critical(cString("gst_fd_memory_get_fd"), cString("mem != NULL"))
+            return -1
+        }
+        if fdInstance(infoOf(memory).Allocator) == 0 {
+            critical(
+                cString("gst_fd_memory_get_fd"), cString("GST_IS_FD_ALLOCATOR (mem->allocator)")
+            )
+            return -1
+        }
+        return (*fdState(memory)).Number
+    }
+}

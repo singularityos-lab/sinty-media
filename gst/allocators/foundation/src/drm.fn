@@ -1,0 +1,331 @@
+package sinty.allocators
+
+import std.text
+
+struct DRM {
+    FD i32
+    Path *u8
+    DMA *void
+}
+
+struct DumbMemory {
+    Address *void
+    Size usize
+    Handle u32
+    Maps u32
+}
+
+struct DumbBuffer {
+    Height u32
+    Width u32
+    BPP u32
+    Flags u32 = 0
+    Handle u32 = 0
+    Pitch u32 = 0
+    Size u64 = 0
+}
+
+struct MapDumb {
+    Handle u32
+    Pad u32 = 0
+    Offset u64 = 0
+}
+
+extern c fn drmState(allocator *void) *DRM as sinty_drm_state
+extern c fn dumbState(memory *void) *DumbMemory as sinty_dumb_state
+extern c fn lockDumb(memory *void) void as sinty_dumb_lock
+extern c fn unlockDumb(memory *void) void as sinty_dumb_unlock
+extern c fn reserveDumb() *void as sinty_dumb_new
+extern c fn releaseDumb(memory *void) void as sinty_dumb_release
+extern c fn initDumb(allocator *void, memory *void, size usize) void as sinty_dumb_init
+extern c fn dumbAllocFD(fd i32) *void as sinty_drm_new_fd
+extern c fn dumbAllocPath(path *const u8) *void as sinty_drm_new_path
+extern c fn drmAssertion(
+    function *const u8,
+    line i32,
+    condition *const u8
+) void as sinty_drm_assertion
+
+extern c fn createDumb(fd i32, &buffer DumbBuffer) i32 as sinty_dumb_create
+extern c fn mapDumb(fd i32, &mapping MapDumb) i32 as sinty_dumb_map_ioctl
+extern c fn destroyDumb(fd i32, handle u32) void as sinty_dumb_destroy
+extern c fn mmapDumb(fd i32, offset i64, size usize) *void as sinty_dumb_mmap
+extern c fn drmCap(fd i32, capability u64, &value u64) i32 as drmGetCap
+extern c fn deviceName(fd i32) *u8 as drmGetDeviceNameFromFd2
+extern c fn primeFD(fd i32, handle u32, flags u32, &out i32) i32 as drmPrimeHandleToFD
+extern c fn duplicateFD(fd i32) i32 as dup
+extern c fn duplicateText(value *const u8) *u8 as g_strdup
+extern c fn freeGLib(value *void) void as g_free
+extern c fn memoryType(memory *void, name *const u8) i32 as gst_memory_is_type
+
+fn formatByte(value String, i u64) u32 {
+    const byte = text.ByteAt(value, i) else { panic("fourcc width") }
+    const part = u32.From(byte) else { panic("fourcc byte") }
+    part
+}
+
+fn fourcc(value String) u32 {
+    formatByte(value, 0) | (formatByte(value, 1) << 8) |
+        (formatByte(value, 2) << 16) | (formatByte(value, 3) << 24)
+}
+
+fn formatIn(format u32, list [String]) bool {
+    var i usize = 0
+    while i < len(list) {
+        if format == fourcc(list[i]) return true
+        i += 1
+    }
+    false
+}
+
+fn dumbHeight(format u32, height u32) u32 {
+    const planar [8]String = ["YU12", "YV12", "YU16", "NV12", "NV21", "NV15", "P010", "P016"]
+    if formatIn(format, planar) return height * 3 / 2
+    if format == fourcc("NV16") || format == fourcc("NV61") return height * 2
+    if format == fourcc("NV24") return height * 3
+    height
+}
+
+fn dumbBPP(format u32) u32 {
+    const small [8]String = ["YU12", "YV12", "YU16", "NV12", "NV21", "NV16", "NV61", "NV24"]
+    if formatIn(format, small) return 8
+    if format == fourcc("NV15") return 10
+    const medium [7]String = ["P010", "UYVY", "YUYV", "YVYU", "P016", "RG16", "BG16"]
+    if formatIn(format, medium) return 16
+    const rgb [2]String = ["BG24", "RG24"]
+    if formatIn(format, rgb) return 24
+    32
+}
+
+extern c fn IsDumb(memory *void) i32 as gst_is_drm_dumb_memory {
+    // SAFETY: GStreamer inspects the supplied memory using a static allocator name.
+    unsafe { return memoryType(memory, cString("DRMDumbMemory")) }
+}
+
+extern c fn DumbHandle(memory *void) u32 as gst_drm_dumb_memory_get_handle {
+    // SAFETY: the allocator type is verified before accessing the dumb buffer fields.
+    unsafe {
+        if IsDumb(memory) == 0 return 0
+        return (*dumbState(memory)).Handle
+    }
+}
+
+extern c fn ExportDumb(memory *void) *void as gst_drm_dumb_memory_export_dmabuf {
+    // SAFETY: a live dumb buffer retains the allocator and the kernel handle.
+    unsafe {
+        const info = infoOf(memory)
+        const owner = drmState(info.Allocator)
+        const handle = (*dumbState(memory)).Handle
+        var prime i32 = -1
+        if primeFD((*owner).FD, handle, 524290, &prime) != 0 return noMemory()
+        const result = DMAAllocateFlags((*owner).DMA, prime, info.Size, 1)
+        if isNull(result) { discard closeFD(prime) }
+        return result
+    }
+}
+
+fn assertClosed(owner *DRM, function *const u8, line i32) void {
+    // SAFETY: GObject serializes construction of the allocator.
+    unsafe {
+        if (*owner).FD != -1 { drmAssertion(function, line, cString("alloc->drm_fd == -1")) }
+        if !isNull((*owner).Path) {
+            drmAssertion(function, line + 1, cString("alloc->drm_device_path == NULL"))
+        }
+    }
+}
+
+fn setDumbPath(owner *DRM, path *u8) void {
+    // SAFETY: only the constructor sets the device path.
+    unsafe { (*owner).Path = path }
+}
+
+fn setDumbFD(owner *DRM, fd i32) void {
+    // SAFETY: only the constructor sets the device fd.
+    unsafe { (*owner).FD = fd }
+}
+
+extern c fn OpenDumbPath(allocator *void, path *const u8) void as sinty_drm_open_path {
+    if isNull(path) return
+    // SAFETY: GObject lends the path for the duration of this construction callback.
+    unsafe {
+        const owner = drmState(allocator)
+        assertClosed(owner, cString("gst_drm_dumb_allocator_open_device"), 273)
+        const fd = openRW(path)
+        if fd < 0 return
+        setDumbPath(owner, duplicateText(path))
+        setDumbFD(owner, fd)
+    }
+}
+
+extern c fn OpenDumbFD(allocator *void, fd i32) void as sinty_drm_open_fd {
+    if fd < 0 return
+    // SAFETY: the constructor borrows fd and takes ownership only of its duplicate.
+    unsafe {
+        const owner = drmState(allocator)
+        assertClosed(owner, cString("gst_drm_dumb_allocator_set_fd"), 297)
+        const path = deviceName(fd)
+        if isNull(path) return
+        setDumbPath(owner, path)
+        setDumbFD(owner, duplicateFD(fd))
+    }
+}
+
+extern c fn CloseDumb(allocator *void) void as sinty_drm_close {
+    // SAFETY: GObject has reached its final reference and owns all three resources.
+    unsafe {
+        const owner = drmState(allocator)
+        objectUnref((*owner).DMA)
+        freeGLib((*owner).Path)
+        if (*owner).FD >= 0 { discard closeFD((*owner).FD) }
+    }
+}
+
+fn cap(allocator *void, capability u64) u64 {
+    // SAFETY: a live allocator owns this fd until finalization.
+    unsafe {
+        const owner = drmState(allocator)
+        if (*owner).FD < 0 return 0
+        var value u64 = 0
+        discard drmCap((*owner).FD, capability, &value)
+        return value
+    }
+}
+
+fn finishDumb(allocator *void) *void {
+    if cap(allocator, 1) != 0 return allocator
+    // SAFETY: a rejected allocator still holds its construction reference.
+    unsafe { objectUnref(allocator) }
+    noMemory()
+}
+
+extern c fn NewDumbFD(fd i32) *void as gst_drm_dumb_allocator_new_with_fd {
+    // SAFETY: the constructor returns an owned allocator.
+    unsafe { return finishDumb(dumbAllocFD(fd)) }
+}
+
+extern c fn NewDumbPath(
+    path *const u8
+) *void as gst_drm_dumb_allocator_new_with_device_path {
+    // SAFETY: path is borrowed until the native constructor returns.
+    unsafe { return finishDumb(dumbAllocPath(path)) }
+}
+
+extern c fn HasPrime(allocator *void) i32 as gst_drm_dumb_allocator_has_prime_export {
+    if (cap(allocator, 5) & 2) != 0 return 1
+    0
+}
+
+fn createDumbMemory(
+    allocator *void,
+    memory *void,
+    &args DumbBuffer,
+    pitch *u32
+) bool {
+    // SAFETY: the new memory is not visible until the ioctl and initialization succeed.
+    unsafe {
+        const fd = (*drmState(allocator)).FD
+        if fd < 0 || createDumb(fd, &args) != 0 return false
+        const size = usize.From(args.Size)
+        const state = dumbState(memory)
+        *state = DumbMemory { Address = null<*void>() Size = size Handle = args.Handle Maps = 0 }
+        if args.Pitch != 0 && !isNull(pitch) { *pitch = args.Pitch }
+        initDumb(allocator, memory, size)
+        return true
+    }
+}
+
+extern c fn AllocateDumb(
+    allocator *void,
+    format u32,
+    width u32,
+    height u32,
+    pitch *u32
+) *void as gst_drm_dumb_allocator_alloc {
+    var args = DumbBuffer {
+        Width = width Height = dumbHeight(format, height) BPP = dumbBPP(format)
+    }
+    // SAFETY: this operation owns the memory until it is initialized or released.
+    unsafe {
+        const memory = reserveDumb()
+        if createDumbMemory(allocator, memory, &args, pitch) return memory
+        releaseDumb(memory)
+        return noMemory()
+    }
+}
+
+fn newDumbMap(fd i32, state *DumbMemory) *void {
+    // SAFETY: the caller holds the map lock and the fd backs this buffer handle.
+    unsafe {
+        var mapping = MapDumb { Handle = (*state).Handle }
+        if mapDumb(fd, &mapping) != 0 return noMemory()
+        const offset = i64.From(mapping.Offset) else { return noMemory() }
+        return mmapDumb(fd, offset, (*state).Size)
+    }
+}
+
+fn setDumbAddress(state *DumbMemory, address *void) void {
+    // SAFETY: the caller holds the map lock.
+    unsafe { (*state).Address = address }
+}
+
+fn mapBuffer(memory *void) *void {
+    // SAFETY: the caller holds the map lock and owns a memory reference.
+    unsafe {
+        const fd = (*drmState(infoOf(memory).Allocator)).FD
+        const state = dumbState(memory)
+        if fd < 0 || (*state).Size == 0 return noMemory()
+        var address = (*state).Address
+        if isNull(address) {
+            address = newDumbMap(fd, state)
+            if isNull(address) return address
+            setDumbAddress(state, address)
+        }
+        (*state).Maps += 1
+        return address
+    }
+}
+
+extern c fn MapBuffer(memory *void) *void as sinty_drm_map {
+    // SAFETY: the lock serializes changes to this private map.
+    unsafe {
+        lockDumb(memory)
+        const result = mapBuffer(memory)
+        unlockDumb(memory)
+        return result
+    }
+}
+
+fn unmapBuffer(memory *void) void {
+    // SAFETY: the caller holds the map lock and balances a successful map.
+    unsafe {
+        const state = dumbState(memory)
+        if (*state).Maps == 0 return
+        (*state).Maps -= 1
+        if (*state).Maps == 0 {
+            discard unmapFD((*state).Address, (*state).Size)
+            setDumbAddress(state, null<*void>())
+        }
+    }
+}
+
+extern c fn UnmapBuffer(memory *void) void as sinty_drm_unmap {
+    // SAFETY: the lock serializes changes to this private map.
+    unsafe {
+        lockDumb(memory)
+        unmapBuffer(memory)
+        unlockDumb(memory)
+    }
+}
+
+extern c fn FreeDumb(allocator *void, memory *void) void as sinty_drm_free {
+    // SAFETY: GstMemory has no remaining references after this callback starts.
+    unsafe {
+        const fd = (*drmState(allocator)).FD
+        const state = dumbState(memory)
+        if (*state).Size != 0 && fd >= 0 {
+            if !isNull((*state).Address) { discard unmapFD((*state).Address, (*state).Size) }
+            destroyDumb(fd, (*state).Handle)
+        }
+        releaseDumb(memory)
+    }
+}

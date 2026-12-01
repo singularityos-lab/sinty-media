@@ -1,0 +1,87 @@
+package sinty.allocators
+
+extern c fn openRW(path *const u8) i32 as sinty_allocator_open_rw
+extern c fn pageSize() i32 as getpagesize
+extern c fn createUdma(device i32, fd i32, size u64) i32 as sinty_udma_create
+extern c fn deviceFD(allocator *void) i32 as sinty_udma_device_fd
+extern c fn newUdma() *void as sinty_udma_new
+extern c fn objectUnref(object *void) void as gst_object_unref
+extern c fn registerAllocator(name *const u8, allocator *void) void as gst_allocator_register
+
+fn udmaCapacity(size usize, &params Params) usize {
+    const aligned = capacity(size, &params) & ~params.Alignment
+    const page = usize.From(pageSize()) else { return 0 }
+    const mask = page - 1
+    const rounded = aligned + mask
+    if rounded < aligned return 0
+    rounded & ~mask
+}
+
+fn newDMAFD(device i32, size usize) i32 {
+    // SAFETY: the memfd belongs to this function until the import ioctl returns.
+    unsafe {
+        const fd = memfd(cString("gst-udmabuf"), size)
+        if fd < 0 return -1
+        var dma i32 = -1
+        if shrinkSeal(fd) >= 0 { dma = createUdma(device, fd, u64.From(size)) }
+        discard closeFD(fd)
+        return dma
+    }
+}
+
+fn initUdma(memory *void, max usize, size usize, &p Params) bool {
+    // SAFETY: the memory is unpublished while its dimensions and zero regions are set.
+    unsafe {
+        sizes(memory, max, p.Alignment, p.Prefix, size)
+        if (p.Flags & 96) == 0 return true
+        const data = nativeMap(memory, max, 2)
+        if isNull(data) return false
+        zeroPadding(data, max, size, &p)
+        nativeUnmap(memory)
+        return true
+    }
+}
+
+extern c fn AllocateUdma(
+    allocator *void,
+    size usize,
+    params *void
+) *void as sinty_udma_alloc {
+    var p = paramsOf(params)
+    const max = udmaCapacity(size, &p)
+    if max == 0 return noMemory()
+    // SAFETY: this operation owns the imported fd until GstMemory takes it.
+    unsafe {
+        const fd = newDMAFD(deviceFD(allocator), max)
+        if fd < 0 return noMemory()
+        const memory = DMAAllocateFlags(allocator, fd, max, 1)
+        if isNull(memory) {
+            discard closeFD(fd)
+            return noMemory()
+        }
+        if initUdma(memory, max, size, &p) return memory
+        memoryUnref(memory)
+        return noMemory()
+    }
+}
+
+extern c fn OpenUdma() i32 as sinty_udma_open {
+    // SAFETY: the device name has process lifetime.
+    unsafe { return openRW(cString("/dev/udmabuf")) }
+}
+
+extern c fn CloseUdma(fd i32) void as sinty_udma_close {
+    if fd >= 0 { discard closeFD(fd) }
+}
+
+extern c fn RegisterUdma() void as sinty_udma_register {
+    // SAFETY: the new GObject has one owned reference.
+    unsafe {
+        const allocator = newUdma()
+        if deviceFD(allocator) < 0 {
+            objectUnref(allocator)
+            return
+        }
+        registerAllocator(cString("udmabuf"), allocator)
+    }
+}

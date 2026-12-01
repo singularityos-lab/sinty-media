@@ -1,0 +1,118 @@
+package sinty.allocators
+
+struct Params {
+    Alignment usize = 0
+    Prefix usize = 0
+    Padding usize = 0
+    Flags u32 = 0
+}
+
+extern c fn readParams(params *void, &out Params) void as sinty_allocation_params
+extern c fn sizes(
+    memory *void,
+    max usize,
+    alignment usize,
+    offset usize,
+    size usize
+) void as sinty_memory_sizes
+
+extern c fn memoryUnref(memory *void) void as gst_memory_unref
+extern c fn defaultAlignment() usize as sinty_memory_alignment
+extern c fn pointerValue(data *const void) usize as sinty_allocator_pointer
+extern c fn mapAndInitialize(
+    memory *void,
+    &params Params,
+    size usize,
+    capacity usize
+) i32 as sinty_shm_map_initialize
+
+extern c fn memoryFD(name *const u8, flags u32) i32 as memfd_create
+extern c fn truncateFD(fd i32, size i64) i32 as ftruncate
+extern c fn shrinkSeal(fd i32) i32 as sinty_shrink_seal
+extern c fn clearBytes(data *void, value i32, size usize) *void as memset
+
+fn paramsOf(params *void) Params {
+    var p = Params {}
+    // SAFETY: GStreamer supplies the allocation parameters for this call.
+    unsafe { readParams(params, &p) }
+    p
+}
+
+fn capacity(size usize, &params Params) usize {
+    const prefix = size + params.Prefix
+    if prefix < size return 0
+    const padded = prefix + params.Padding
+    if padded < prefix return 0
+    const aligned = padded + params.Alignment
+    if aligned < padded return 0
+    aligned
+}
+
+fn memfd(name *const u8, size usize) i32 {
+    const length = i64.From(size) else { return -1 }
+    // SAFETY: name points to a process-lifetime C string.
+    unsafe {
+        const fd = memoryFD(name, 3)
+        if fd < 0 return -1
+        if truncateFD(fd, length) >= 0 return fd
+        discard closeFD(fd)
+        return -1
+    }
+}
+
+fn zeroPadding(data *u8, capacity usize, size usize, &p Params) void {
+    // SAFETY: the data and its prefix and padding are within the writable map.
+    unsafe {
+        if p.Prefix != 0 && (p.Flags & 32) != 0 {
+            discard clearBytes(data, 0, p.Prefix)
+        }
+        const used = p.Prefix + size
+        if used < capacity && (p.Flags & 64) != 0 {
+            discard clearBytes(data + used, 0, capacity - used)
+        }
+    }
+}
+
+extern c fn InitSHM(
+    memory *void,
+    data *u8,
+    &p Params,
+    size usize,
+    capacity usize
+) void as sinty_shm_initialize {
+    // SAFETY: native map dispatch holds the mapped memory alive for initialization.
+    unsafe {
+        const mask = p.Alignment
+        const base = pointerValue(data) & mask
+        const offset = (mask + 1) - base if base != 0 else 0
+        zeroPadding(data + offset, capacity - offset, size, &p)
+        sizes(memory, capacity, mask, p.Prefix + offset, size)
+    }
+}
+
+extern c fn AllocateSHM(
+    allocator *void,
+    size usize,
+    params *void
+) *void as sinty_shm_alloc {
+    var p = paramsOf(params)
+    p.Alignment = p.Alignment | defaultAlignment()
+    const max = capacity(size, &p)
+    // SAFETY: the new backing fd is held locally until it transfers to GstMemory.
+    unsafe {
+        if max == 0 return noMemory()
+        const fd = memfd(cString("gst-shm"), max)
+        if fd < 0 return noMemory()
+        const memory = AllocateFD(allocator, fd, max, 1)
+        if isNull(memory) {
+            discard closeFD(fd)
+            return noMemory()
+        }
+        if mapAndInitialize(memory, &p, size, max) == 0 {
+            memoryUnref(memory)
+            return noMemory()
+        }
+        discard shrinkSeal(fd)
+        return memory
+    }
+}

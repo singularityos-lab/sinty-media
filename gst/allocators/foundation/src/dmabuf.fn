@@ -1,0 +1,82 @@
+package sinty.allocators
+
+extern c fn dmaInstance(allocator *void) i32 as sinty_dma_instance
+extern c fn mapFlags(mapping *void) u32 as sinty_dma_map_flags
+extern c fn nativeMap(memory *void, size usize, flags u32) *u8 as sinty_dma_call_map
+extern c fn nativeUnmap(memory *void) void as sinty_dma_call_unmap
+extern c fn syncFD(fd i32, flags u64) void as sinty_dma_sync
+
+extern c fn DMAMap(memory *void, mapping *void, size usize) *void as sinty_dma_map {
+    // SAFETY: GstAllocator supplies the memory, map info and native map callback.
+    unsafe {
+        const flags = mapFlags(mapping)
+        const result = nativeMap(memory, size, flags)
+        if !isNull(result) { syncFD(GetFD(memory), u64.From(flags & 3)) }
+        return result
+    }
+}
+
+extern c fn DMAUnmap(memory *void, mapping *void) void as sinty_dma_unmap {
+    // SAFETY: GstAllocator supplies the memory, map info and native unmap callback.
+    unsafe {
+        syncFD(GetFD(memory), u64.From(mapFlags(mapping) & 3) | 4)
+        nativeUnmap(memory)
+    }
+}
+
+fn allocateDMA(
+    allocator *void,
+    fd i32,
+    size usize,
+    flags u32,
+    name *const u8
+) *void {
+    // SAFETY: the allocator type is checked before handing over the fd.
+    unsafe {
+        if dmaInstance(allocator) == 0 {
+            critical(name, cString("GST_IS_DMABUF_ALLOCATOR (allocator)"))
+            return noMemory()
+        }
+        return AllocateFD(allocator, fd, size, flags)
+    }
+}
+
+extern c fn DMAAllocate(allocator *void, fd i32, size usize) *void as gst_dmabuf_allocator_alloc {
+    // SAFETY: the name is a process-lifetime C string.
+    unsafe { return allocateDMA(allocator, fd, size, 0, cString("gst_dmabuf_allocator_alloc")) }
+}
+
+extern c fn DMAAllocateFlags(
+    allocator *void,
+    fd i32,
+    size usize,
+    flags u32
+) *void as gst_dmabuf_allocator_alloc_with_flags {
+    // SAFETY: the name is a process-lifetime C string.
+    unsafe {
+        const name = cString("gst_dmabuf_allocator_alloc_with_flags")
+        return allocateDMA(allocator, fd, size, flags, name)
+    }
+}
+
+extern c fn IsDMA(memory *void) i32 as gst_is_dmabuf_memory {
+    // SAFETY: a null memory is rejected before reading its allocator.
+    unsafe {
+        if isNull(memory) {
+            critical(cString("gst_is_dmabuf_memory"), cString("mem != NULL"))
+            return 0
+        }
+        return dmaInstance(infoOf(memory).Allocator)
+    }
+}
+
+extern c fn DMAFD(memory *void) i32 as gst_dmabuf_memory_get_fd {
+    // SAFETY: the accessor validates the pointer and allocator through IsDMA.
+    unsafe {
+        if IsDMA(memory) == 0 {
+            critical(cString("gst_dmabuf_memory_get_fd"), cString("gst_is_dmabuf_memory (mem)"))
+            return -1
+        }
+        return GetFD(memory)
+    }
+}
