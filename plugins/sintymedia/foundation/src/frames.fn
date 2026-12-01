@@ -1,0 +1,131 @@
+package sinty.media
+
+extern c fn dupFD(fd i32) i32 as sinty_media_dup_cloexec
+extern c fn allocateFD(
+    allocator *void,
+    fd i32,
+    size usize,
+    flags u32
+) *void as gst_fd_allocator_alloc
+extern c fn allocateDMA(allocator *void, fd i32, size usize) *void as gst_dmabuf_allocator_alloc
+extern c fn resizeFrame(memory *void, offset isize, size usize) void as gst_memory_resize
+extern c fn newBuffer() *void as gst_buffer_new
+extern c fn bufferUnref(buffer *void) void as gst_buffer_unref
+extern c fn appendMemory(buffer *void, memory *void) void as gst_buffer_append_memory
+extern c fn memoryUnref(memory *void) void as gst_memory_unref
+extern c fn markFrame(buffer *void, flags u32, duration u64) void as sinty_media_source_flags
+extern c fn stampFrame(buffer *void, pts u64, dts u64) void as sinty_media_source_times
+
+struct ReleaseNotice {
+    Connection *Connection
+    Id u64
+}
+
+extern c fn allocateNotice(size usize) *ReleaseNotice as sinty_media_alloc_notice
+
+extern c fn setRelease(
+    buffer *void,
+    notice *ReleaseNotice,
+    release extern c fn(*ReleaseNotice) void
+) void as sinty_media_source_release
+
+fn longByte(value u64, shift u64) u8 {
+    const b = u8.From((value >> shift) & 255) else { panic("long byte") }
+    b
+}
+
+fn acknowledge(conn *Connection, id u64) void {
+    const b [8]u8 = [
+        longByte(id, 0), longByte(id, 8), longByte(id, 16), longByte(id, 24),
+        longByte(id, 32), longByte(id, 40), longByte(id, 48), longByte(id, 56)
+    ]
+    sendRelease(conn, b)
+}
+
+fn sendRelease(conn *Connection, id [u8]) void {
+    // SAFETY: the acknowledgement bytes remain live until the send returns.
+    unsafe {
+        const parts [1]Fragment = [Fragment { Data = id.pointer Count = len(id) }]
+        discard sendConnection(conn, 2, parts)
+    }
+}
+
+extern c fn OnRelease(notice *ReleaseNotice) void as sinty_media_source_released {
+    // SAFETY: the GstBuffer finalizer receives one owned notice with a retained connection.
+    unsafe {
+        const conn = (*notice).Connection
+        acknowledge(conn, (*notice).Id)
+        unrefConnection(conn)
+        deallocate(notice)
+    }
+}
+
+fn fdForFrame(source *Source, &frame Frame, passed i32) i32 {
+    if frame.Slot < 0 return passed
+    // SAFETY: the streaming thread owns cache mutations. Each buffer gets its own fd.
+    unsafe {
+        if passed >= 0 { cacheFD(&(*source).Cache, frame.Slot, passed) }
+        const fd = cachedFD(&(*source).Cache, frame.Slot)
+        if fd < 0 return -1
+        return dupFD(fd)
+    }
+}
+
+fn allocateFrame(source *Source, &frame Frame, fd i32) *void {
+    // SAFETY: the allocator stays alive and accepts ownership of fd on success.
+    unsafe {
+        const n = usize.From(frame.MaxSize)
+        if frame.Slot < 0 && (frame.Flags & 2) != 0 {
+            return allocateDMA((*source).DMAAllocator, fd, n)
+        }
+        return allocateFD((*source).FDAllocator, fd, n, 0)
+    }
+}
+
+fn finishBuffer(source *Source, buffer *void, &frame Frame) bool {
+    // SAFETY: buffer owns its GstMemory and can accept one finalization callback.
+    unsafe {
+        const notice = allocateNotice(sizeOf<ReleaseNotice>())
+        if isNull(notice) return false
+        *notice = ReleaseNotice { Connection = retainConnection((*source).Conn) Id = frame.Id }
+        markFrame(buffer, frame.BufferFlags & 4294967280, frame.Duration)
+        if (*source).Live == 0 { stampFrame(buffer, frame.PTS, frame.DTS) }
+        setRelease(buffer, notice, OnRelease)
+        return true
+    }
+}
+
+fn makeBuffer(source *Source, memory *void, &frame Frame) *void {
+    // SAFETY: memory ownership transfers to the new buffer once appended.
+    unsafe {
+        const buffer = newBuffer()
+        if isNull(buffer) {
+            memoryUnref(memory)
+            return buffer
+        }
+        appendMemory(buffer, memory)
+        if finishBuffer(source, buffer, &frame) return buffer
+        bufferUnref(buffer)
+        return null<*void>()
+    }
+}
+
+fn rejectFD(fd i32) *void {
+    if fd >= 0 { discard closeFD(fd) }
+    // SAFETY: null indicates that the frame did not produce a buffer.
+    unsafe { return null<*void>() }
+}
+
+fn wrapFrame(source *Source, &frame Frame, passed i32) *void {
+    if frame.Offset > frame.MaxSize || frame.Size > frame.MaxSize - frame.Offset {
+        return rejectFD(passed)
+    }
+    const offset = isize.From(frame.Offset) else { return rejectFD(passed) }
+    const fd = fdForFrame(source, &frame, passed)
+    if fd < 0 return rejectFD(-1)
+    const memory = allocateFrame(source, &frame, fd)
+    if isNull(memory) return rejectFD(fd)
+    // SAFETY: range checks ensure the requested subspan fits the owned memory.
+    unsafe { resizeFrame(memory, offset, usize.From(frame.Size)) }
+    makeBuffer(source, memory, &frame)
+}

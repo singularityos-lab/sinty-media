@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root sinty.media 0.1.0
+target linux
+native c sinty_media_plugin - sha256:12d6898ee4cea4aa47d7e49c873af8c2238f789f028a38eddf63a1170c26a160

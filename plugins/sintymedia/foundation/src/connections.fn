@@ -1,0 +1,149 @@
+package sinty.media
+
+extern c fn shutdownFD(fd i32, direction i32) i32 as shutdown
+extern c fn atomicAdd(&count i32, n i32) i32 as g_atomic_int_add
+extern c fn allocateConnection(size usize) *Connection as sinty_media_alloc_connection
+
+struct Connection {
+    FD i32
+    Sync *void
+    Refs i32 = 1
+}
+
+fn newConnection(fd i32) *Connection {
+    // SAFETY: initializes private connection storage before publishing the pointer.
+    unsafe {
+        const sync = newSync()
+        if isNull(sync) return null<*Connection>()
+        const conn = allocateConnection(sizeOf<Connection>())
+        if isNull(conn) {
+            freeSync(sync)
+            return conn
+        }
+        *conn = Connection { FD = fd Sync = sync }
+        return conn
+    }
+}
+
+fn retainConnection(conn *Connection) *Connection {
+    // SAFETY: the caller holds a reference until the atomic increment completes.
+    unsafe { discard atomicAdd(&(*conn).Refs, 1) }
+    conn
+}
+
+fn unrefConnection(conn *Connection) void {
+    // SAFETY: this releases one reference and only the last owner frees native storage.
+    unsafe {
+        if atomicAdd(&(*conn).Refs, -1) != 1 return
+        discard closeFD((*conn).FD)
+        freeSync((*conn).Sync)
+        deallocate(conn)
+    }
+}
+
+fn sendConnection(conn *Connection, kind u32, parts [Fragment]) bool {
+    // SAFETY: caller keeps its connection and fragment list alive during send.
+    unsafe {
+        const sync = (*conn).Sync
+        lockSession(sync)
+        const sent = sendParts((*conn).FD, kind, parts, -1, false)
+        unlockSession(sync)
+        return sent
+    }
+}
+
+fn endConnection(conn *Connection) void {
+    // SAFETY: caller owns one connection reference and no longer needs it after return.
+    unsafe {
+        const sync = (*conn).Sync
+        const fd = (*conn).FD
+        lockSession(sync)
+        discard Send(fd, 3, null<*const Fragment>(), 0, -1, false)
+        unlockSession(sync)
+        discard shutdownFD(fd, 2)
+        unrefConnection(conn)
+    }
+}
+
+struct Cached {
+    Id i64 = 0
+    FD i32 = -1
+}
+
+struct Cache {
+    Items *Cached
+    Next usize = 0
+}
+
+extern c fn allocateCache(size usize) *Cached as sinty_media_alloc_cache
+
+fn cacheEntry(&cache Cache, at usize) Cached {
+    // SAFETY: caller owns the cache and supplies an index below its fixed limit.
+    unsafe { return *(cache.Items + at) }
+}
+
+fn saveCache(&cache Cache, at usize, value Cached) void {
+    // SAFETY: caller owns the cache and supplies an index below its fixed limit.
+    unsafe { *(cache.Items + at) = value }
+}
+
+fn clearCache(&cache Cache) void {
+    if isNull(cache.Items) return
+    var i usize = 0
+    while i < 16 {
+        const item = cacheEntry(&cache, i)
+        if item.FD >= 0 { discard closeFD(item.FD) }
+        saveCache(&cache, i, Cached {})
+        i += 1
+    }
+    cache.Next = 0
+}
+
+fn newCache() Cache {
+    // SAFETY: this initializes every element of the newly allocated cache before use.
+    unsafe {
+        var cache = Cache { Items = allocateCache(16 * sizeOf<Cached>()) }
+        if isNull(cache.Items) return cache
+        var at usize = 0
+        while at < 16 {
+            saveCache(&cache, at, Cached {})
+            at += 1
+        }
+        return cache
+    }
+}
+
+fn freeCache(&cache Cache) void {
+    clearCache(&cache)
+    // SAFETY: the caller owns the array and has closed its descriptors.
+    unsafe {
+        deallocate(cache.Items)
+        cache.Items = null<*Cached>()
+    }
+}
+
+fn findCache(&cache Cache, id i64) usize {
+    var at usize = 0
+    while at < 16 {
+        if cacheEntry(&cache, at).Id == id return at
+        at += 1
+    }
+    at
+}
+
+fn cachedFD(&cache Cache, id i64) i32 {
+    const at = findCache(&cache, id)
+    if at == 16 return -1
+    cacheEntry(&cache, at).FD
+}
+
+fn cacheFD(&cache Cache, id i64, fd i32) void {
+    var at = findCache(&cache, id)
+    if at == 16 {
+        at = cache.Next
+        cache.Next = (at + 1) % 16
+    }
+    const before = cacheEntry(&cache, at)
+    if before.FD >= 0 { discard closeFD(before.FD) }
+    saveCache(&cache, at, Cached { Id = id FD = fd })
+}

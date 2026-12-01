@@ -1,0 +1,154 @@
+package sinty.media
+
+extern c fn allocateSource(size usize) *Source as sinty_media_alloc_source
+extern c fn eventFD(start u32, flags i32) i32 as eventfd
+extern c fn fdAllocator() *void as gst_fd_allocator_new
+extern c fn dmaAllocator() *void as gst_dmabuf_allocator_new
+extern c fn objectUnref(object *void) void as gst_object_unref
+extern c fn capsUnref(caps *void) void as gst_caps_unref
+extern c fn setSourceFormat(element *void, format i32) void as gst_base_src_set_format
+
+struct SourceCaps {
+    Value *void
+}
+
+extern c fn replaceCaps(&current SourceCaps, caps *void) i32 as sinty_media_caps_replace
+
+struct Source {
+    Element *void
+    Description *u8
+    Path *u8
+    Isolated i32 = 0
+    Conn *Connection
+    Wake i32
+    Caps SourceCaps
+    Cache Cache
+    Packet *u8
+    Live i32 = 0
+    FDAllocator *void
+    DMAAllocator *void
+}
+
+fn validSource(source *Source) bool {
+    // SAFETY: the source has been initialized and has not been published yet.
+    unsafe {
+        if (*source).Wake < 0 || isNull((*source).Cache.Items) return false
+        if isNull((*source).Packet) return false
+        return !isNull((*source).FDAllocator) && !isNull((*source).DMAAllocator)
+    }
+}
+
+extern c fn NewSource(element *void) *Source as sinty_media_source_new {
+    // SAFETY: the GstBaseSrc instance stays alive until this source is finalized.
+    unsafe {
+        const source = allocateSource(sizeOf<Source>())
+        if isNull(source) return source
+        *source = Source {
+            Element = element Description = null<*u8>() Path = null<*u8>()
+            Conn = null<*Connection>() Wake = eventFD(0, 526336)
+            Caps = SourceCaps { Value = null<*void>() }
+            Cache = newCache() Packet = allocateBytes(65536)
+            FDAllocator = fdAllocator() DMAAllocator = dmaAllocator()
+        }
+        if !validSource(source) {
+            FreeSource(source)
+            return null<*Source>()
+        }
+        setSourceFormat(element, 3)
+        return source
+    }
+}
+
+fn setConnection(source *Source, conn *Connection) void {
+    // SAFETY: the streaming thread has stopped or the connection is still unpublished.
+    unsafe { (*source).Conn = conn }
+}
+
+fn disconnect(source *Source) void {
+    // SAFETY: disconnect runs outside streaming, before source state is released.
+    unsafe {
+        clearCache(&(*source).Cache)
+        const conn = (*source).Conn
+        if !isNull(conn) {
+            setConnection(source, null<*Connection>())
+            endConnection(conn)
+        }
+        discard replaceCaps(&(*source).Caps, null<*void>())
+    }
+}
+
+fn dropAllocators(source *Source) void {
+    // SAFETY: the source owns one reference to each allocator that was created.
+    unsafe {
+        const fd = (*source).FDAllocator
+        const dma = (*source).DMAAllocator
+        if !isNull(fd) { objectUnref(fd) }
+        if !isNull(dma) { objectUnref(dma) }
+    }
+}
+
+extern c fn FreeSource(source *Source) void as sinty_media_source_free {
+    if isNull(source) return
+    disconnect(source)
+    // SAFETY: finalization owns all source storage once streaming has stopped.
+    unsafe {
+        const wake = (*source).Wake
+        if wake >= 0 { discard closeFD(wake) }
+        deallocate((*source).Packet)
+        freeGLib((*source).Description)
+        freeGLib((*source).Path)
+        freeCache(&(*source).Cache)
+        dropAllocators(source)
+        deallocate(source)
+    }
+}
+
+extern c fn SetSourceText(
+    source *Source,
+    property u32,
+    data *u8
+) void as sinty_media_source_set_text {
+    // SAFETY: GObject supplies an owned copy of the property string.
+    unsafe {
+        if isNull(source) {
+            freeGLib(data)
+            return
+        }
+        if property == 1 {
+            freeGLib((*source).Description)
+            (*source).Description = data
+            return
+        }
+        if property == 3 {
+            freeGLib((*source).Path)
+            (*source).Path = data
+            return
+        }
+        freeGLib(data)
+    }
+}
+
+extern c fn SetIsolated(source *Source, value i32) void as sinty_media_source_set_isolated {
+    // SAFETY: the property is only mutable while the element is stopped.
+    unsafe {
+        if !isNull(source) { (*source).Isolated = value }
+    }
+}
+
+extern c fn SourceText(source *Source, property u32) *const u8 as sinty_media_source_text {
+    // SAFETY: GObject copies the returned string before calling another source callback.
+    unsafe {
+        if isNull(source) return null<*const u8>()
+        if property == 1 return (*source).Description
+        if property == 3 return (*source).Path
+        return null<*const u8>()
+    }
+}
+
+extern c fn Isolated(source *Source) i32 as sinty_media_source_isolated {
+    // SAFETY: GObject keeps this source alive while it reads properties.
+    unsafe {
+        if isNull(source) return 0
+        return (*source).Isolated
+    }
+}

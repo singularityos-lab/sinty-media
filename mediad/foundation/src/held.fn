@@ -1,7 +1,6 @@
 package sinty.media
 
 extern c fn allocateHeld(size usize) *Held as sinty_media_alloc_held
-extern c fn deallocate(data *void) void as free
 
 struct Held {
     Id u64

@@ -14,48 +14,9 @@ extern c fn bufferUnref(buffer *void) void as gst_buffer_unref
 extern c fn bufferSize(buffer *void) usize as gst_buffer_get_size
 extern c fn extractBuffer(buffer *void, off usize, data *u8, size usize) usize as gst_buffer_extract
 extern c fn capsText(caps *void) *u8 as gst_caps_to_string
-extern c fn freeGLib(data *void) void as g_free
-extern c fn duplicateText(data *const u8) *u8 as g_strdup
-fn cLength(value *const u8) usize {
-    var at usize = 0
-    // SAFETY: value references a NUL-terminated string supplied by GLib.
-    unsafe { while *(value + at) != 0 { at += 1 } }
-    at
-}
-
-fn equalText(a *const u8, b *const u8) bool {
-    var at usize = 0
-    // SAFETY: both inputs are live NUL-terminated strings supplied by GLib.
-    unsafe {
-        while *(a + at) == *(b + at) {
-            if *(a + at) == 0 return true
-            at += 1
-        }
-    }
-    false
-}
-
-struct Frame {
-    Id u64
-    Slot i64 = 0
-    Flags u32 = 0
-    BufferFlags u32 = 0
-    Offset u64 = 0
-    Size u64 = 0
-    MaxSize u64 = 0
-    PTS u64 = 0
-    DTS u64 = 0
-    Duration u64 = 0
-}
-
 extern c fn collectFrame(buffer *void, &frame Frame) void as sinty_media_frame_info
 extern c fn collectMemory(memory *void, &frame Frame) void as sinty_media_memory_info
 extern c fn frameBytes(&frame Frame) *const u8 as sinty_media_frame_bytes
-
-fn sendParts(fd i32, kind u32, parts [Fragment], pass i32, nonblock bool) bool {
-    // SAFETY: the fragment slice and all borrowed data remain alive until send returns.
-    unsafe { return Send(fd, kind, parts.pointer, len(parts), pass, nonblock) }
-}
 
 fn sendCaps(client *Client, caps *void) bool {
     // SAFETY: the held session lock protects client metadata.

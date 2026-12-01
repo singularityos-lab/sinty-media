@@ -1,0 +1,194 @@
+package sinty.media
+
+extern c fn parseCaps(description *const u8) *void as gst_caps_from_string
+extern c fn capsRef(caps *void) *void as gst_caps_ref
+extern c fn nativeCaps(element *void, caps *void) i32 as gst_base_src_set_caps
+extern c fn templateCaps(pad *void) *void as gst_pad_get_pad_template_caps
+extern c fn intersectCaps(a *void, b *void, mode i32) *void as gst_caps_intersect_full
+extern c fn parentChange(element *void, transition i32) i32 as sinty_media_source_parent_change
+
+enum Next {
+    Caps
+    Buffer(value *void)
+    End
+    Failed
+    Flushing
+    Skip
+}
+
+fn nextCaps(source *Source, message Message) Next {
+    // SAFETY: the received packet lives through the caps parser.
+    unsafe {
+        if message.FD >= 0 { discard closeFD(message.FD) }
+        const text = duplicatePart(message.Body, message.Count)
+        if isNull(text) return .Skip
+        const caps = parseCaps(text)
+        freeGLib(text)
+        if isNull(caps) return .Skip
+        discard replaceCaps(&(*source).Caps, caps)
+        capsUnref(caps)
+        return .Caps
+    }
+}
+
+fn nextFrame(source *Source, message Message) Next {
+    // SAFETY: the packet data belongs to source for the duration of this call.
+    unsafe {
+        var frame = Frame { Id = 0 }
+        if !DecodeFrame(message.Body, message.Count, &frame) {
+            if message.FD >= 0 { discard closeFD(message.FD) }
+            return .Skip
+        }
+        const buffer = wrapFrame(source, &frame, message.FD)
+        if !isNull(buffer) return .Buffer(buffer)
+        acknowledge((*source).Conn, frame.Id)
+        return .Skip
+    }
+}
+
+fn readNext(source *Source) Next {
+    // SAFETY: streaming is the exclusive consumer of this socket and packet buffer.
+    unsafe {
+        const conn = (*source).Conn
+        const packet = (*source).Packet
+        var message = Message { Body = packet }
+        if !Receive((*conn).FD, packet, 65536, &message) {
+            fail(
+                source, 9, cString("Lost the connection to the media service"),
+                null<*const u8>(), cString("next"), 2
+            )
+            return .Failed
+        }
+        if message.Kind == 5 return nextCaps(source, message)
+        if message.Kind == 6 return nextFrame(source, message)
+        return nextStatus(source, message)
+    }
+}
+
+fn nextStatus(source *Source, message Message) Next {
+    if message.FD >= 0 { discard closeFD(message.FD) }
+    if message.Kind == 7 return .End
+    if message.Kind == 8 {
+        remoteFailure(source, message)
+        return .Failed
+    }
+    .Skip
+}
+
+fn next(source *Source) Next {
+    while true {
+        match waitForData(source, -1) {
+            Ready: {}
+            Woken: { return .Flushing }
+            Gone: { return .Failed }
+        }
+        const result = readNext(source)
+        match result {
+            Skip: {}
+            Caps: { return .Caps }
+            Buffer(value): { return .Buffer(value) }
+            End: { return .End }
+            Failed: { return .Failed }
+            Flushing: { return .Flushing }
+        }
+    }
+    .Failed
+}
+
+fn applyCaps(source *Source) bool {
+    // SAFETY: source keeps its caps alive as long as it is streaming.
+    unsafe {
+        const caps = (*source).Caps.Value
+        return !isNull(caps) && nativeCaps((*source).Element, caps) != 0
+    }
+}
+
+fn initialCaps(source *Source) bool {
+    // SAFETY: streaming owns each buffer returned by next until it transfers or releases it.
+    unsafe {
+        match next(source) {
+            Caps: { return true }
+            Buffer(value): {
+                bufferUnref(value)
+                return true
+            }
+            End: { return false }
+            Failed: { return false }
+            Flushing: { return false }
+            Skip: { return false }
+        }
+    }
+}
+
+extern c fn Negotiate(source *Source) i32 as sinty_media_source_negotiate {
+    // SAFETY: the element holds source during caps negotiation.
+    unsafe {
+        if isNull(source) return 0
+        if isNull((*source).Caps.Value) && !initialCaps(source) return 0
+        if applyCaps(source) return 1
+        return 0
+    }
+}
+
+fn sourceCaps(source *Source) *void {
+    // SAFETY: the returned copy belongs to the caller.
+    unsafe {
+        const current = (*source).Caps.Value
+        if !isNull(current) return capsRef(current)
+        return templateCaps(sourcePad((*source).Element))
+    }
+}
+
+extern c fn GetCaps(source *Source, filter *void) *void as sinty_media_source_get_caps {
+    // SAFETY: the incoming filter is borrowed throughout this call.
+    unsafe {
+        if isNull(source) return null<*void>()
+        const caps = sourceCaps(source)
+        if isNull(filter) return caps
+        const result = intersectCaps(filter, caps, 1)
+        capsUnref(caps)
+        return result
+    }
+}
+
+struct BufferResult {
+    Value *void
+}
+
+extern c fn Create(source *Source, &out BufferResult) i32 as sinty_media_source_create {
+    if isNull(source) return -5
+    while true {
+        match next(source) {
+            Caps: {
+                if !applyCaps(source) return -4
+            }
+            Buffer(value): {
+                out.Value = value
+                return 0
+            }
+            End: { return -3 }
+            Failed: { return -5 }
+            Flushing: { return -2 }
+            Skip: {}
+        }
+    }
+    -5
+}
+
+extern c fn ChangeState(
+    source *Source,
+    element *void,
+    transition i32
+) i32 as sinty_media_source_change {
+    // SAFETY: this is a synchronous GstElement state change with a live element.
+    unsafe {
+        if isNull(source) return 0
+        if transition == 10 && !connect(source) {
+            disconnect(source)
+            return 0
+        }
+        const result = parentChange(element, transition)
+        if transition == 17 { disconnect(source) }
+        return result
+    }
+}

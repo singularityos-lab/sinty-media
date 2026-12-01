@@ -38,11 +38,6 @@ fn failure(
     sendFailure(fd, data, domain, message, debug)
 }
 
-fn cPart(value *const u8) Fragment {
-    if isNull(value) return Fragment { Data = value Count = 0 }
-    Fragment { Data = value Count = cLength(value) }
-}
-
 fn sendFailure(
     fd i32,
     raw [u8],

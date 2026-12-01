@@ -47,14 +47,6 @@ extern c fn allocateKnown(size usize) *i64 as sinty_media_alloc_known
 extern c fn allocateSession(size usize) *Session as sinty_media_alloc_session
 extern c fn allocateSeats(size usize) **Client as sinty_media_alloc_seats
 extern c fn asSession(data *void) *Session as sinty_media_session
-extern c fn newSync() *void as sinty_media_sync_new
-extern c fn freeSync(sync *void) void as sinty_media_sync_free
-
-extern c fn lockSession(sync *void) void as sinty_media_lock
-extern c fn unlockSession(sync *void) void as sinty_media_unlock
-extern c fn waitSession(sync *void) void as sinty_media_wait
-extern c fn wakeSession(sync *void) void as sinty_media_wake
-
 fn newClient(owner *Service, fd i32) *Client {
     // SAFETY: the freshly allocated client and eight slot identifiers are private to this call.
     unsafe {

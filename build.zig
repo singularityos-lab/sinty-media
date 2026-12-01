@@ -83,6 +83,22 @@ fn relativeTo(base: []const u8, path: []const u8) []const u8 {
     return std.mem.trimStart(u8, path, "/");
 }
 
+fn nativeTarget(b: *std.Build, run: *std.Build.Step.Run, target: std.Build.ResolvedTarget) void {
+    if (!target.query.isNativeTriple()) {
+        const triple = target.query.zigTriple(b.allocator) catch @panic("OOM");
+        run.addArg(b.fmt("CC={s} cc -target {s}", .{ b.graph.zig_exe, triple }));
+        run.setEnvironmentVariable("PKG_CONFIG_ALLOW_SYSTEM_LIBS", "1");
+    }
+}
+
+fn cStringBytes(b: *std.Build, value: []const u8) []const u8 {
+    const encoded = b.allocator.alloc(u8, value.len * 4) catch @panic("OOM");
+    for (value, 0..) |byte, i| {
+        encoded[i * 4 ..][0..4].* = .{ '\\', '0' + (byte >> 6), '0' + ((byte >> 3) & 7), '0' + (byte & 7) };
+    }
+    return encoded;
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -139,10 +155,12 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dpb_mod, .use_llvm = true })).step);
 
     const plugin_opts = b.addOptions();
-    plugin_opts.addOption([]const u8, "package", b.option([]const u8, "plugin-package", "package name shown by plugins") orelse "sinty-media");
+    const plugin_package = b.option([]const u8, "plugin-package", "package name shown by plugins") orelse "sinty-media";
+    plugin_opts.addOption([]const u8, "package", plugin_package);
     plugin_opts.addOption([]const u8, "gio_module_dir", if (flat) "/usr/lib/gio/modules" else pkgVarOf(b, "gio-2.0", "giomoduledir", "/usr/lib/gio/modules"));
     plugin_opts.addOption([]const u8, "gio_prefix", if (flat) "/usr" else pkgVarOf(b, "gio-2.0", "prefix", "/usr"));
-    plugin_opts.addOption([]const u8, "origin", b.option([]const u8, "plugin-origin", "origin shown by plugins") orelse "https://sinty.dev");
+    const plugin_origin = b.option([]const u8, "plugin-origin", "origin shown by plugins") orelse "https://sinty.dev";
+    plugin_opts.addOption([]const u8, "origin", plugin_origin);
     const plugins = [_]struct { name: []const u8, root: []const u8, system: []const []const u8 }{
         .{ .name = "coretracers", .root = "plugins/coretracers.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0" } },
         .{ .name = "coreelements", .root = "plugins/coreelements.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0" } },
@@ -181,7 +199,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "ximagesink", .root = "plugins/ximagesink.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0", "x11", "xext", "xi" } },
         .{ .name = "xvimagesink", .root = "plugins/xvimagesink.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0", "x11", "xext", "xi", "xv" } },
         .{ .name = "video4linux2", .root = "plugins/video4linux2.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0", "gudev-1.0" } },
-        .{ .name = "sintymedia", .root = "plugins/sintymedia.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-allocators-1.0" } },
+        .{ .name = "sintymedia", .root = "plugins/sintymedia/Makefile", .system = &.{} },
         .{ .name = "va", .root = "plugins/va.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0", "libva", "libva-drm" } },
         .{ .name = "app", .root = "plugins/app.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-app-1.0" } },
     };
@@ -197,9 +215,39 @@ pub fn build(b: *std.Build) void {
             }
             if (!wanted) continue;
         }
+        if (std.mem.eql(u8, pl.name, "sintymedia")) {
+            const run = b.addSystemCommand(&.{ "make", "-C", "plugins/sintymedia" });
+            run.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
+            nativeTarget(b, run, target);
+            const config_header = b.addWriteFiles().add("sintymedia-config.h", b.fmt(
+                "#define SINTY_PLUGIN_PACKAGE \"{s}\"\n#define SINTY_PLUGIN_ORIGIN \"{s}\"\n",
+                .{ cStringBytes(b, plugin_package), cStringBytes(b, plugin_origin) },
+            ));
+            run.addPrefixedFileArg("CONFIG_HEADER=", config_header);
+            const inputs = [_][]const u8{
+                "plugins/sintymedia/Makefile",                      "tools/foundation-cc.sh",
+                "plugins/sintymedia/foundation/foundation.package", "plugins/sintymedia/foundation/foundation.lock",
+                "plugins/sintymedia/foundation/src/connections.fn", "plugins/sintymedia/foundation/src/errors.fn",
+                "plugins/sintymedia/foundation/src/frames.fn",      "plugins/sintymedia/foundation/src/handshake.fn",
+                "plugins/sintymedia/foundation/src/source.fn",      "plugins/sintymedia/foundation/src/stream.fn",
+                "plugins/sintymedia/foundation/native/plugin.c",    "plugins/sintymedia/foundation/native/state.c",
+                "plugins/sintymedia/foundation/native/exports.map", "mediad/foundation/src/wire.fn",
+                "mediad/foundation/src/requests.fn",                "mediad/foundation/src/packets.fn",
+                "mediad/foundation/src/unix.fn",                    "mediad/foundation/src/sync.fn",
+                "mediad/foundation/native/gst.c",                   "mediad/foundation/native/memory.c",
+                "mediad/foundation/native/unix.c",                  "mediad/foundation/native/wire.c",
+                "mediad/foundation/native/wire.h",
+            };
+            for (inputs) |file| run.addFileInput(b.path(file));
+            const dir = run.addPrefixedOutputDirectoryArg("BUILD_DIR=", "sintymedia");
+            const file = dir.path(b, "libgstsintymedia.so");
+            const inst = b.addInstallFileWithDir(file, .{ .custom = "plugins" }, "libgstsintymedia.so");
+            plugin_step.dependOn(&inst.step);
+            b.getInstallStep().dependOn(&inst.step);
+            continue;
+        }
         const m = gstModule(b, pl.root, target, optimize, pl.system);
         m.addOptions("build_options", plugin_opts);
-        m.addImport("mediad", proto_mod);
         if (std.mem.eql(u8, pl.name, "pipewire")) m.addCSourceFile(.{ .file = b.path("plugins/pipewire/registry.c") });
         const lib = b.addLibrary(.{ .name = b.fmt("gst{s}", .{pl.name}), .linkage = .dynamic, .root_module = m, .use_llvm = true });
         const inst = b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = "plugins" } } });
@@ -322,19 +370,17 @@ pub fn build(b: *std.Build) void {
     {
         const run = b.addSystemCommand(&.{ "make", "-C", "mediad" });
         run.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
-        if (!target.query.isNativeTriple()) {
-            const triple = target.query.zigTriple(b.allocator) catch @panic("OOM");
-            run.addArg(b.fmt("CC={s} cc -target {s}", .{ b.graph.zig_exe, triple }));
-        }
+        nativeTarget(b, run, target);
         const inputs = [_][]const u8{
             "mediad/Makefile",                    "tools/foundation-cc.sh",            "mediad/foundation/foundation.package",
             "mediad/foundation/foundation.lock",  "mediad/foundation/native/gst.c",    "mediad/foundation/native/memory.c",
             "mediad/foundation/native/unix.c",    "mediad/foundation/native/wire.c",   "mediad/foundation/native/wire.h",
             "mediad/foundation/src/bus.fn",       "mediad/foundation/src/dispatch.fn", "mediad/foundation/src/held.fn",
-            "mediad/foundation/src/lifecycle.fn", "mediad/foundation/src/main.fn",     "mediad/foundation/src/pipelines.fn",
-            "mediad/foundation/src/player.fn",    "mediad/foundation/src/requests.fn", "mediad/foundation/src/samples.fn",
-            "mediad/foundation/src/sessions.fn",  "mediad/foundation/src/slots.fn",    "mediad/foundation/src/unix.fn",
-            "mediad/foundation/src/wire.fn",      "mediad/foundation/src/workers.fn",
+            "mediad/foundation/src/lifecycle.fn", "mediad/foundation/src/main.fn",     "mediad/foundation/src/packets.fn",
+            "mediad/foundation/src/pipelines.fn", "mediad/foundation/src/player.fn",   "mediad/foundation/src/requests.fn",
+            "mediad/foundation/src/samples.fn",   "mediad/foundation/src/sessions.fn", "mediad/foundation/src/slots.fn",
+            "mediad/foundation/src/sync.fn",      "mediad/foundation/src/unix.fn",     "mediad/foundation/src/wire.fn",
+            "mediad/foundation/src/workers.fn",
         };
         for (inputs) |file| run.addFileInput(b.path(file));
         const dir = run.addPrefixedOutputDirectoryArg("BUILD_DIR=", "mediad");
@@ -367,10 +413,7 @@ pub fn build(b: *std.Build) void {
             const build_cast = b.addSystemCommand(&.{ "make", "-C", "cast", artifact.step });
             build_cast.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
             build_cast.addArg(b.fmt("CFLAGS={s}", .{release}));
-            if (!target.query.isNativeTriple()) {
-                const triple = target.query.zigTriple(b.allocator) catch @panic("OOM");
-                build_cast.addArg(b.fmt("CC={s} cc -target {s}", .{ b.graph.zig_exe, triple }));
-            }
+            nativeTarget(b, build_cast, target);
             const dir = build_cast.addPrefixedOutputDirectoryArg("BUILD_DIR=", artifact.step);
             for (cast_files) |file| build_cast.addFileInput(b.path(file));
             const exe = b.addInstallBinFile(dir.path(b, b.fmt("bin/{s}", .{artifact.name})), artifact.name);

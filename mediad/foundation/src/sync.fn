@@ -1,0 +1,9 @@
+package sinty.media
+
+extern c fn newSync() *void as sinty_media_sync_new
+extern c fn freeSync(sync *void) void as sinty_media_sync_free
+
+extern c fn lockSession(sync *void) void as sinty_media_lock
+extern c fn unlockSession(sync *void) void as sinty_media_unlock
+extern c fn waitSession(sync *void) void as sinty_media_wait
+extern c fn wakeSession(sync *void) void as sinty_media_wake

@@ -1,0 +1,7 @@
+{
+	global:
+		gst_plugin_sintymedia_get_desc;
+		gst_plugin_sintymedia_register;
+	local:
+		*;
+};

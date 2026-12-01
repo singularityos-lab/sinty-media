@@ -26,8 +26,6 @@ extern c fn objectRef(object *void) *void as gst_object_ref
 extern c fn setSinkCaps(sink *void, caps *void) void as gst_app_sink_set_caps
 extern c fn parseCaps(description *const u8) *void as gst_caps_from_string
 extern c fn capsUnref(caps *void) void as gst_caps_unref
-extern c fn duplicatePart(data *const u8, length usize) *u8 as g_strndup
-extern c fn getenvNative(name *const u8) *const u8 as g_getenv
 extern c fn coreError() u32 as gst_core_error_quark
 
 extern c fn setError(

@@ -1,0 +1,69 @@
+package sinty.media
+
+extern c fn resourceError() u32 as gst_resource_error_quark
+extern c fn errorQuark(value *const u8) u32 as g_quark_from_string
+
+extern c fn emitError(
+    element *void,
+    domain u32,
+    code i32,
+    message *u8,
+    debug *u8,
+    origin *const u8,
+    line i32
+) void as sinty_media_source_error
+
+fn fail(
+    source *Source,
+    code i32,
+    message *const u8,
+    debug *const u8,
+    origin *const u8,
+    line i32
+) void {
+    // SAFETY: strings remain readable until their copies are transferred to GStreamer.
+    unsafe {
+        const description = duplicateText(message)
+        const detail = duplicateText(debug)
+        emitError((*source).Element, resourceError(), code, description, detail, origin, line)
+    }
+}
+
+fn remoteFailure(source *Source, message Message) void {
+    // SAFETY: this callback owns the packet until the GStreamer error has its own strings.
+    unsafe {
+        const empty = Fragment { Data = message.Body Count = 0 }
+        var remote = Failure { Domain = 0 Code = 0 Name = empty Message = empty Debug = empty }
+        if !DecodeFailure(message.Body, message.Count, &remote) {
+            fail(
+                source, 1, cString("Media service failure"),
+                null<*const u8>(), cString("remote_failure"), 1
+            )
+            return
+        }
+        remoteError(source, &remote)
+    }
+}
+
+fn optionalPart(part Fragment) *u8 {
+    // SAFETY: the part remains readable while g_strndup makes an independent copy.
+    unsafe {
+        if part.Count == 0 return null<*u8>()
+        return duplicatePart(part.Data, part.Count)
+    }
+}
+
+fn remoteError(source *Source, &error Failure) void {
+    // SAFETY: name is freed locally. GStreamer takes the message and debug allocations.
+    unsafe {
+        const name = duplicatePart(error.Name.Data, error.Name.Count)
+        const domain = errorQuark(name)
+        freeGLib(name)
+        const message = duplicatePart(error.Message.Data, error.Message.Count)
+        const debug = optionalPart(error.Debug)
+        emitError(
+            (*source).Element, domain, error.Code,
+            message, debug, cString("remote_failure"), 1
+        )
+    }
+}

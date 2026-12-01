@@ -1,0 +1,230 @@
+package sinty.media
+
+struct Watch {
+    FD i32
+    Events i16 = 1
+    Ready i16 = 0
+}
+
+enum Wait {
+    Ready
+    Woken
+    Gone
+}
+
+extern c fn pollNative(fds *Watch, count usize, limit i32) i32 as sinty_media_source_poll
+extern c fn wakeFD(fd i32, value u64) i32 as eventfd_write
+extern c fn clearFD(fd i32, &value u64) i32 as eventfd_read
+extern c fn peerCaps(pad *void, filter *void) *void as gst_pad_peer_query_caps
+extern c fn sourcePad(element *void) *void as sinty_media_source_pad
+extern c fn isAny(caps *void) i32 as gst_caps_is_any
+extern c fn isEmpty(caps *void) i32 as gst_caps_is_empty
+extern c fn capsText(caps *void) *u8 as gst_caps_to_string
+extern c fn setLiveNative(element *void, value i32) void as gst_base_src_set_live
+extern c fn stampNative(element *void, value i32) void as gst_base_src_set_do_timestamp
+
+fn pollWatches(&fds [Watch], limit i32) i32 {
+    // SAFETY: fds is a live contiguous pollfd array of exactly count records.
+    unsafe { return pollNative(fds.pointer, len(fds), limit) }
+}
+
+fn waitForData(source *Source, limit i32) Wait {
+    // SAFETY: streaming and the eventfd are live until the source is disconnected.
+    unsafe {
+        const conn = (*source).Conn
+        if isNull(conn) return .Gone
+        var fds [2]Watch = [Watch { FD = (*conn).FD }, Watch { FD = (*source).Wake }]
+        if pollWatches(&fds, limit) <= 0 return .Gone
+        if (fds[1].Ready & 1) != 0 return .Woken
+        return .Ready
+    }
+}
+
+extern c fn Unlock(source *Source) i32 as sinty_media_source_unlock {
+    // SAFETY: the source owns its eventfd until finalization.
+    unsafe {
+        if !isNull(source) { discard wakeFD((*source).Wake, 1) }
+    }
+    1
+}
+
+extern c fn UnlockStop(source *Source) i32 as sinty_media_source_unlock_stop {
+    // SAFETY: the source owns its eventfd until finalization.
+    unsafe {
+        var value u64 = 0
+        if !isNull(source) { discard clearFD((*source).Wake, &value) }
+    }
+    1
+}
+
+fn capsFilter(source *Source) *u8 {
+    // SAFETY: the source pad belongs to the live GstBaseSrc instance.
+    unsafe {
+        const pad = sourcePad((*source).Element)
+        const caps = peerCaps(pad, null<*void>())
+        if isNull(caps) return duplicateText(cString(""))
+        var text = null<*u8>()
+        if isAny(caps) == 0 && isEmpty(caps) == 0 { text = capsText(caps) }
+        capsUnref(caps)
+        if isNull(text) return duplicateText(cString(""))
+        return text
+    }
+}
+
+fn sourcePath(source *Source) *u8 {
+    // SAFETY: the path property is stable throughout connection establishment.
+    unsafe {
+        const path = (*source).Path
+        if isNull(path) return socketPath()
+        return duplicateText(path)
+    }
+}
+
+fn requirePath(source *Source) *u8 {
+    // SAFETY: the error strings are static.
+    unsafe {
+        const path = sourcePath(source)
+        if isNull(path) {
+            fail(
+                source, 5, cString("Could not find the media service"),
+                cString("XDG_RUNTIME_DIR is not set"), cString("connect"), 3
+            )
+        }
+        return path
+    }
+}
+
+fn openConnection(source *Source, path *const u8) *Connection {
+    // SAFETY: path is a NUL-terminated string owned by the caller.
+    unsafe {
+        if isNull((*source).Description) {
+            fail(source, 12, cString("No source set"), null<*const u8>(), cString("connect"), 4)
+            return null<*Connection>()
+        }
+        const fd = connectSocket(path, cLength(path))
+        if fd < 0 {
+            fail(
+                source, 5, cString("Could not connect to the media service"),
+                path, cString("connect"), 5
+            )
+            return null<*Connection>()
+        }
+        const conn = newConnection(fd)
+        if isNull(conn) { discard closeFD(fd) }
+        return conn
+    }
+}
+
+fn sendOpen(source *Source, conn *Connection) bool {
+    // SAFETY: the filter and source description both remain valid until send returns.
+    unsafe {
+        const filter = capsFilter(source)
+        if isNull(filter) return false
+        const isolated = (*source).Isolated != 0
+        const flag u8 = 1 if isolated else 0
+        const flags [4]u8 = [flag, 0, 0, 0]
+        const ok = sendOpenParts(conn, flags, (*source).Description, filter)
+        freeGLib(filter)
+        return ok
+    }
+}
+
+fn sendOpenParts(
+    conn *Connection,
+    flags [u8],
+    description *const u8,
+    filter *const u8
+) bool {
+    // SAFETY: these five fragments borrow only immutable data from this call.
+    unsafe {
+        const zero = Fragment { Data = cString("") Count = 1 }
+        const parts [5]Fragment = [
+            Fragment { Data = flags.pointer Count = len(flags) },
+            cPart(description), zero, cPart(filter), zero
+        ]
+        return sendConnection(conn, 1, parts)
+    }
+}
+
+fn setLive(source *Source, flags u32) void {
+    const live i32 = 1 if (flags & 1) != 0 else 0
+    // SAFETY: the stopped source can update its timing and live configuration.
+    unsafe {
+        (*source).Live = live
+        const element = (*source).Element
+        setLiveNative(element, live)
+        stampNative(element, live)
+    }
+}
+
+fn answer(source *Source, message Message) bool {
+    // SAFETY: the packet data remains owned by the source during error conversion.
+    unsafe {
+        if message.FD >= 0 { discard closeFD(message.FD) }
+        if message.Kind == 4 {
+            setLive(source, readyFlags(message))
+            return true
+        }
+        if message.Kind == 8 {
+            remoteFailure(source, message)
+        } else {
+            fail(
+                source, 5, cString("Unexpected answer from the media service"),
+                null<*const u8>(), cString("connect"), 9
+            )
+        }
+    }
+    false
+}
+
+fn ready(wait Wait) bool {
+    match wait {
+        Ready: true
+        Woken: false
+        Gone: false
+    }
+}
+
+fn awaitAnswer(source *Source, conn *Connection) bool {
+    // SAFETY: the connection and its receive buffer remain owned by the stopped source.
+    unsafe {
+        if !ready(waitForData(source, 15000)) {
+            fail(
+                source, 5, cString("The media service did not answer"),
+                null<*const u8>(), cString("connect"), 7
+            )
+            return false
+        }
+        const data = (*source).Packet
+        var message = Message { Body = data }
+        if !Receive((*conn).FD, data, 65536, &message) {
+            fail(
+                source, 5, cString("The media service closed the connection"),
+                null<*const u8>(), cString("connect"), 8
+            )
+            return false
+        }
+        return answer(source, message)
+    }
+}
+
+fn connect(source *Source) bool {
+    const path = requirePath(source)
+    if isNull(path) return false
+    const conn = openConnection(source, path)
+    // SAFETY: socket paths returned by requirePath are owned by this call.
+    unsafe { freeGLib(path) }
+    if isNull(conn) return false
+    setConnection(source, conn)
+    if !sendOpen(source, conn) {
+        // SAFETY: the error strings are static.
+        unsafe {
+            fail(
+                source, 10, cString("Could not talk to the media service"),
+                null<*const u8>(), cString("connect"), 6
+            )
+        }
+        return false
+    }
+    awaitAnswer(source, conn)
+}

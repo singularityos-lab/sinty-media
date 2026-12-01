@@ -1,0 +1,77 @@
+package sinty.media
+
+struct Frame {
+    Id u64
+    Slot i64 = 0
+    Flags u32 = 0
+    BufferFlags u32 = 0
+    Offset u64 = 0
+    Size u64 = 0
+    MaxSize u64 = 0
+    PTS u64 = 0
+    DTS u64 = 0
+    Duration u64 = 0
+}
+
+fn signedLong(value u64) i64 {
+    const top u64 = 9223372036854775808
+    if value < top {
+        const part = i64.From(value) else { panic("signed value is in range") }
+        return part
+    }
+    const low = i64.From(value - top) else { panic("signed low bits are in range") }
+    const bottom i64 = -9223372036854775807 - 1
+    bottom + low
+}
+
+fn signedWord(value u32) i32 {
+    const top u32 = 2147483648
+    if value < top {
+        const part = i32.From(value) else { panic("signed value is in range") }
+        return part
+    }
+    const low = i32.From(value - top) else { panic("signed low bits are in range") }
+    const bottom i32 = -2147483647 - 1
+    bottom + low
+}
+
+extern c fn DecodeFrame(data *const u8, size usize, &out Frame) bool as sinty_media_decode_frame {
+    if size < 72 return false
+    out = Frame {
+        Id = longAt(data, 0) Slot = signedLong(longAt(data, 8))
+        Flags = wordAt(data, 16) BufferFlags = wordAt(data, 20)
+        Offset = longAt(data, 24) Size = longAt(data, 32) MaxSize = longAt(data, 40)
+        PTS = longAt(data, 48) DTS = longAt(data, 56) Duration = longAt(data, 64)
+    }
+    true
+}
+
+struct Failure {
+    Domain u32
+    Code i32
+    Name Fragment
+    Message Fragment
+    Debug Fragment
+}
+
+extern c fn DecodeFailure(
+    data *const u8,
+    size usize,
+    &out Failure
+) bool as sinty_media_decode_failure {
+    if size < 8 return false
+    const empty = Fragment { Data = data Count = 0 }
+    var parts [3]Fragment = [empty, empty, empty]
+    // SAFETY: the error header is contiguous with the borrowed string bytes.
+    unsafe { discard splitInto(data + 8, size - 8, &parts) }
+    out = Failure {
+        Domain = wordAt(data, 0) Code = signedWord(wordAt(data, 4))
+        Name = parts[0] Message = parts[1] Debug = parts[2]
+    }
+    true
+}
+
+fn readyFlags(message Message) u32 {
+    if message.Count < 4 return 0
+    wordAt(message.Body, 0)
+}

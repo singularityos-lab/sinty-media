@@ -140,3 +140,8 @@ extern c fn Split(
     }
     count
 }
+
+fn sendParts(fd i32, kind u32, parts [Fragment], pass i32, nonblock bool) bool {
+    // SAFETY: the fragment slice and all borrowed data remain alive until send returns.
+    unsafe { return Send(fd, kind, parts.pointer, len(parts), pass, nonblock) }
+}

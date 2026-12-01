@@ -11,6 +11,36 @@ extern c fn listenNative(fd i32, backlog i32) i32 as listen
 extern c fn readSelfPath(out *u8, size usize) isize as sinty_media_executable
 extern c fn ignoreChildren() void as sinty_media_ignore_children
 
+extern c fn freeGLib(data *void) void as g_free
+extern c fn duplicateText(data *const u8) *u8 as g_strdup
+fn cLength(value *const u8) usize {
+    var at usize = 0
+    // SAFETY: value references a NUL-terminated string supplied by GLib.
+    unsafe { while *(value + at) != 0 { at += 1 } }
+    at
+}
+
+fn equalText(a *const u8, b *const u8) bool {
+    var at usize = 0
+    // SAFETY: both inputs are live NUL-terminated strings supplied by GLib.
+    unsafe {
+        while *(a + at) == *(b + at) {
+            if *(a + at) == 0 return true
+            at += 1
+        }
+    }
+    false
+}
+extern c fn duplicatePart(data *const u8, length usize) *u8 as g_strndup
+extern c fn getenvNative(name *const u8) *const u8 as g_getenv
+
+fn cPart(value *const u8) Fragment {
+    if isNull(value) return Fragment { Data = value Count = 0 }
+    Fragment { Data = value Count = cLength(value) }
+}
+
+extern c fn deallocate(data *void) void as free
+
 fn terminateText(data *u8, length usize) void {
     // SAFETY: data was allocated with one spare byte after the text.
     unsafe { *(data + length) = 0 }
