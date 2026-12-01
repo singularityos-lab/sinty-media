@@ -1,0 +1,89 @@
+package sinty.media
+
+extern c fn allocateHeld(size usize) *Held as sinty_media_alloc_held
+extern c fn deallocate(data *void) void as free
+
+struct Held {
+    Id u64
+    Slot i32 = -1
+    Buffer *void
+    Seats u64 = 0
+}
+
+struct HeldTable {
+    Entries *Held
+    Count usize = 0
+}
+
+fn newHeld() HeldTable {
+    // SAFETY: this allocates room for 64 clients with up to 4 distinct frames each.
+    unsafe { return HeldTable { Entries = allocateHeld(256 * sizeOf<Held>()) } }
+}
+
+fn remember(&table HeldTable, frame Held) bool {
+    if isNull(table.Entries) || table.Count == 256 return false
+    // SAFETY: Count is below the allocation limit and this slot is not in use.
+    unsafe { *(table.Entries + table.Count) = frame }
+    table.Count += 1
+    true
+}
+
+fn heldAt(&table HeldTable, at usize) Held {
+    // SAFETY: all callers use an index below Count.
+    unsafe { return *(table.Entries + at) }
+}
+
+fn updateHeld(&table HeldTable, at usize, frame Held) void {
+    // SAFETY: the index is occupied in the held table.
+    unsafe { *(table.Entries + at) = frame }
+}
+
+fn removeHeld(&table HeldTable, at usize) void {
+    table.Count -= 1
+    // SAFETY: the previous last entry and the removed entry are in the allocation.
+    unsafe { *(table.Entries + at) = *(table.Entries + table.Count) }
+}
+
+fn findHeld(&table HeldTable, id u64) usize {
+    var i usize = 0
+    while i < table.Count {
+        if heldAt(&table, i).Id == id return i
+        i += 1
+    }
+    i
+}
+
+fn emptyHeld() Held {
+    // SAFETY: this sentinel owns neither a slot nor a native buffer reference.
+    unsafe { return Held { Id = 0 Buffer = null<*void>() } }
+}
+
+struct Release {
+    Changed bool = false
+    Done bool = false
+    Frame Held
+}
+
+fn releaseHeld(&table HeldTable, id u64, seat usize) Release {
+    const index = findHeld(&table, id)
+    if index == table.Count return Release { Frame = emptyHeld() }
+    var frame = heldAt(&table, index)
+    const bit u64 = 1 << u64.From(seat)
+    if (frame.Seats & bit) == 0 return Release { Frame = emptyHeld() }
+    frame.Seats = frame.Seats & ~bit
+    if frame.Seats == 0 {
+        removeHeld(&table, index)
+        return Release { Changed = true Done = true Frame = frame }
+    }
+    updateHeld(&table, index, frame)
+    Release { Changed = true Frame = frame }
+}
+
+fn freeHeld(&table HeldTable) void {
+    // SAFETY: the caller releases all remaining held frames before freeing the table.
+    unsafe {
+        deallocate(table.Entries)
+        table.Entries = null<*Held>()
+    }
+    table.Count = 0
+}

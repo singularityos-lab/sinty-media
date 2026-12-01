@@ -1,0 +1,136 @@
+package sinty.media
+
+extern c fn messageType(message *void) u32 as sinty_media_message_type
+extern c fn parseFailure(message *void, &error ErrorSlot) void as sinty_media_message_error
+extern c fn freeError(error *GError) void as g_error_free
+extern c fn quarkName(domain u32) *const u8 as g_quark_to_string
+extern c fn elementBus(pipe *void) *void as gst_element_get_bus
+extern c fn popBus(bus *void, mask u32) *void as gst_bus_pop_filtered
+extern c fn freeMessage(message *void) void as gst_message_unref
+
+fn emptyError() ErrorSlot {
+    // SAFETY: initializes an empty GLib error pair for an out parameter.
+    unsafe { return ErrorSlot { Failure = null<*GError>() Debug = null<*u8>() } }
+}
+
+fn dropError(&error ErrorSlot) void {
+    // SAFETY: GLib transferred ownership of both of these fields.
+    unsafe {
+        if !isNull(error.Failure) { freeError(error.Failure) }
+        freeGLib(error.Debug)
+        error = emptyError()
+    }
+}
+
+fn failure(
+    fd i32,
+    domain *const u8,
+    code i32,
+    message *const u8,
+    debug *const u8
+) void {
+    const widened = i64.From(code) + 4294967296
+    const signedWord = u64.From(widened) else { panic("error code conversion") }
+    const word = u32.From(signedWord & 4294967295) else { panic("error code width") }
+    const data [8]u8 = [
+        0, 0, 0, 0, wordByte(word, 0), wordByte(word, 8), wordByte(word, 16), wordByte(word, 24)
+    ]
+    sendFailure(fd, data, domain, message, debug)
+}
+
+fn cPart(value *const u8) Fragment {
+    if isNull(value) return Fragment { Data = value Count = 0 }
+    Fragment { Data = value Count = cLength(value) }
+}
+
+fn sendFailure(
+    fd i32,
+    raw [u8],
+    domain *const u8,
+    message *const u8,
+    debug *const u8
+) void {
+    // SAFETY: the error header and all message strings outlive the socket call.
+    unsafe {
+        const zero = Fragment { Data = cString("") Count = 1 }
+        const data [7]Fragment = [
+            Fragment { Data = raw.pointer Count = len(raw) },
+            cPart(domain), zero, cPart(message), zero, cPart(debug), zero
+        ]
+        discard sendParts(fd, 8, data, -1, false)
+    }
+}
+
+fn sendBusError(fd i32, &error ErrorSlot) void {
+    // SAFETY: the error and diagnostic remain owned by the caller for this send.
+    unsafe {
+        const problem = error.Failure
+        if isNull(problem) return
+        failure(fd, quarkName((*problem).Domain), (*problem).Code, (*problem).Message, error.Debug)
+    }
+}
+
+fn notifyClient(client *Client, kind u32, &error ErrorSlot) void {
+    // SAFETY: the session lock keeps this client active until the socket write returns.
+    unsafe {
+        if isNull(client) return
+        const fd = (*client).FD
+        if kind == 8 {
+            sendBusError(fd, &error)
+        } else {
+            discard Send(fd, kind, null<*const Fragment>(), 0, -1, false)
+        }
+    }
+}
+
+fn broadcast(session *Session, kind u32, &error ErrorSlot) void {
+    var at usize = 0
+    // SAFETY: the session lock serializes access to every seat during this callback.
+    unsafe {
+        const sync = (*session).Sync
+        lockSession(sync)
+        while at < 64 {
+            const client = seatAt((*session).Seats, at)
+            notifyClient(client, kind, &error)
+            at += 1
+        }
+        unlockSession(sync)
+    }
+}
+
+extern c fn OnBus(bus *void, message *void, session *Session) i32 as sinty_media_bus {
+    discard bus
+    // SAFETY: GStreamer supplies live bus message and session pointers for the callback.
+    unsafe {
+        const kind = messageType(message)
+        var problem = emptyError()
+        if kind == 1 { broadcast(session, 7, &problem) }
+        if kind == 2 {
+            parseFailure(message, &problem)
+            broadcast(session, 8, &problem)
+            dropError(&problem)
+        }
+    }
+    1
+}
+
+fn popError(pipe *void, fd i32) void {
+    // SAFETY: pipe remains active while we take one error message off its bus.
+    unsafe {
+        const bus = elementBus(pipe)
+        const message = popBus(bus, 2)
+        objectUnref(bus)
+        if isNull(message) {
+            failure(
+                fd, cString("gst-core-error-quark"), 4,
+                cString("the delegated source failed to start"), null<*const u8>()
+            )
+            return
+        }
+        var problem = emptyError()
+        parseFailure(message, &problem)
+        sendBusError(fd, &problem)
+        dropError(&problem)
+        freeMessage(message)
+    }
+}

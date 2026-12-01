@@ -86,6 +86,7 @@ fn relativeTo(base: []const u8, path: []const u8) []const u8 {
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
     const test_step = b.step("test", "run tests");
 
     const config = b.addOptions();
@@ -319,18 +320,32 @@ pub fn build(b: *std.Build) void {
     }
 
     {
-        const m = gstModule(b, "mediad/main.zig", target, optimize, &.{ "gstreamer-app-1.0", "gstreamer-allocators-1.0", "gstreamer-1.0", "gobject-2.0", "glib-2.0" });
-        m.addImport("c", c_mod);
-        const exe = b.addExecutable(.{ .name = "sinty-mediad", .root_module = m, .use_llvm = true });
-        const inst = b.addInstallArtifact(exe, .{});
+        const run = b.addSystemCommand(&.{ "make", "-C", "mediad" });
+        run.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
+        if (!target.query.isNativeTriple()) {
+            const triple = target.query.zigTriple(b.allocator) catch @panic("OOM");
+            run.addArg(b.fmt("CC={s} cc -target {s}", .{ b.graph.zig_exe, triple }));
+        }
+        const inputs = [_][]const u8{
+            "mediad/Makefile",                    "tools/foundation-cc.sh",            "mediad/foundation/foundation.package",
+            "mediad/foundation/foundation.lock",  "mediad/foundation/native/gst.c",    "mediad/foundation/native/memory.c",
+            "mediad/foundation/native/unix.c",    "mediad/foundation/native/wire.c",   "mediad/foundation/native/wire.h",
+            "mediad/foundation/src/bus.fn",       "mediad/foundation/src/dispatch.fn", "mediad/foundation/src/held.fn",
+            "mediad/foundation/src/lifecycle.fn", "mediad/foundation/src/main.fn",     "mediad/foundation/src/pipelines.fn",
+            "mediad/foundation/src/player.fn",    "mediad/foundation/src/requests.fn", "mediad/foundation/src/samples.fn",
+            "mediad/foundation/src/sessions.fn",  "mediad/foundation/src/slots.fn",    "mediad/foundation/src/unix.fn",
+            "mediad/foundation/src/wire.fn",      "mediad/foundation/src/workers.fn",
+        };
+        for (inputs) |file| run.addFileInput(b.path(file));
+        const dir = run.addPrefixedOutputDirectoryArg("BUILD_DIR=", "mediad");
+        const inst = b.addInstallBinFile(dir.path(b, "bin/sinty-mediad"), "sinty-mediad");
         b.step("mediad", "build the session media service").dependOn(&inst.step);
         b.getInstallStep().dependOn(&inst.step);
     }
 
     {
-        const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
         const cast_files = [_][]const u8{
-            "cast/Makefile",                      "cast/foundation-cc.sh",                    "cast/wl.h",                      "cast/wayland.c",
+            "cast/Makefile",                      "tools/foundation-cc.sh",                   "cast/wl.h",                      "cast/wayland.c",
             "cast/vaenc.h",                       "cast/vaenc.c",                             "cast/v4l2enc.h",                 "cast/v4l2enc.c",
             "cast/capture.fn",                    "cast/hardware.fn",                         "cast/native_memory.fn",          "cast/options.fn",
             "cast/main.fn",                       "cast/hwtest.fn",                           "cast/stream.fn",                 "cast/audio.c",

@@ -13,9 +13,9 @@ protocol := ../protocols/wlr-screencopy-unstable-v1.xml
 header := $(out)/wlr-screencopy-unstable-v1-client-protocol.h
 objects := $(addprefix $(out)/,wayland.o wlr-screencopy.o vaenc.o v4l2enc.o)
 cast_pkgs := wayland-client libva libva-drm
-foundation_env = SINTY_CAST_CC="$(CC)" SINTY_CAST_FLAGS="$(CPPFLAGS) $(CFLAGS)" \
-	SINTY_CAST_LIBS="$(LDFLAGS) $$($(PKG_CONFIG) --libs $(cast_pkgs)) $(LDLIBS)" \
-	SINTY_CAST_OBJECTS="$(objects)" FOUNDATION_C_COMPILER="$(abspath foundation-cc.sh)"
+foundation_env = SINTY_NATIVE_CC="$(CC)" SINTY_NATIVE_FLAGS="$(CPPFLAGS) $(CFLAGS)" \
+	SINTY_NATIVE_LIBS="$(LDFLAGS) $$($(PKG_CONFIG) --libs $(cast_pkgs)) $(LDLIBS)" \
+	SINTY_NATIVE_OBJECTS="$(objects)" FOUNDATION_C_COMPILER="$(abspath ../tools/foundation-cc.sh)"
 
 .PHONY: all cast cast-audio cast-hwtest check test install
 
@@ -75,11 +75,11 @@ $(out)/v4l2enc.o: v4l2enc.c v4l2enc.h
 	mkdir -p "$(@D)"
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -c "$<" -o "$@"
 
-$(out)/bin/sinty-cast: $(out)/capture/src/main.fn $(objects) foundation-cc.sh
+$(out)/bin/sinty-cast: $(out)/capture/src/main.fn $(objects) ../tools/foundation-cc.sh
 	mkdir -p "$(@D)"
 	$(foundation_env) $(FOUNDATION) build "$(out)/capture" -o "$@" --backend c
 
-$(out)/bin/sinty-cast-hwtest: $(out)/hwtest/src/main.fn $(objects) foundation-cc.sh
+$(out)/bin/sinty-cast-hwtest: $(out)/hwtest/src/main.fn $(objects) ../tools/foundation-cc.sh
 	mkdir -p "$(@D)"
 	$(foundation_env) $(FOUNDATION) build "$(out)/hwtest" -o "$@" --backend c
 

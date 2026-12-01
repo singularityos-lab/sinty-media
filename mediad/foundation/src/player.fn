@@ -1,0 +1,275 @@
+package sinty.media
+
+extern c fn setInteger(object *void, prop *const u8, value i32) void as sinty_media_property_int
+extern c fn setLong(object *void, prop *const u8, value i64) void as sinty_media_property_long
+extern c fn setDouble(object *void, prop *const u8, value f64) void as sinty_media_property_double
+
+extern c fn setElementState(pipe *void, state i32) i32 as gst_element_set_state
+extern c fn elementState(
+    pipe *void,
+    &current i32,
+    pending *i32,
+    limit u64
+) i32 as gst_element_get_state
+
+extern c fn queryPosition(pipe *void, format i32, &position i64) i32 as gst_element_query_position
+extern c fn queryDuration(pipe *void, format i32, &duration i64) i32 as gst_element_query_duration
+extern c fn seekSimple(
+    pipe *void,
+    format i32,
+    flags u32,
+    position i64
+) i32 as gst_element_seek_simple
+
+extern c fn seekRate(
+    pipe *void,
+    rate f64,
+    format i32,
+    flags u32,
+    startKind i32,
+    start i64,
+    stopKind i32,
+    stop i64
+) i32 as gst_element_seek
+
+extern c fn newBuffer(allocator *void, size usize, params *void) *void as gst_buffer_new_allocate
+extern c fn fillBuffer(
+    buffer *void,
+    offset usize,
+    data *const u8,
+    size usize
+) usize as gst_buffer_fill
+
+extern c fn bufferOffsets(buffer *void, start u64, end u64) void as sinty_media_buffer_offsets
+extern c fn pushBuffer(source *void, buffer *void) i32 as gst_app_src_push_buffer
+extern c fn endStream(source *void) i32 as gst_app_src_end_of_stream
+
+struct Need {
+    Offset u64
+    Length u32
+    Pad u32 = 0
+}
+
+struct Phase {
+    Position i64 = -1
+    Duration i64 = -1
+    Flags u32 = 0
+    Pad u32 = 0
+}
+
+extern c fn needBytes(&need Need) *const u8 as sinty_media_need_bytes
+extern c fn phaseBytes(&phase Phase) *const u8 as sinty_media_phase_bytes
+extern c fn sourceCallbacks(
+    source *void,
+    need extern c fn(*void, u32, *Session) void,
+    seek extern c fn(*void, u64, *Session) i32,
+    session *Session
+) void as sinty_media_src_callbacks
+
+fn sendNeed(fd i32, &need Need) void {
+    // SAFETY: the live stack record is read only during send.
+    unsafe {
+        const part = Fragment { Data = needBytes(&need) Count = sizeOf<Need>() }
+        const data [1]Fragment = [part]
+        discard sendParts(fd, 11, data, -1, false)
+    }
+}
+
+extern c fn OnNeed(source *void, length u32, session *Session) void as sinty_media_need {
+    discard source
+    // SAFETY: appsrc callbacks hold a session reference until the pipeline stops.
+    unsafe {
+        const maximum u32 = 1048320
+        const n = length if length < maximum else maximum
+        const sync = (*session).Sync
+        lockSession(sync)
+        var need = Need { Offset = (*session).Offset Length = n }
+        const fd = (*session).FeedFD
+        unlockSession(sync)
+        if fd >= 0 { sendNeed(fd, &need) }
+    }
+}
+
+extern c fn OnSeek(source *void, offset u64, session *Session) i32 as sinty_media_seek_data {
+    discard source
+    // SAFETY: the session lock serializes updates to the feed offset.
+    unsafe {
+        const sync = (*session).Sync
+        lockSession(sync)
+        (*session).Offset = offset
+        unlockSession(sync)
+    }
+    1
+}
+
+fn setFeed(session *Session, source *void) void {
+    // SAFETY: the session lock serializes changes to its owned feed reference.
+    unsafe { (*session).Feed = objectRef(source) }
+}
+
+extern c fn OnSourceSetup(
+    pipe *void,
+    source *void,
+    session *Session
+) void as sinty_media_source_setup {
+    discard pipe
+    // SAFETY: the playbin signal supplies a live source and an active session.
+    unsafe {
+        const sync = (*session).Sync
+        lockSession(sync)
+        const old = (*session).Feed
+        setFeed(session, source)
+        const streamSize = (*session).Size
+        unlockSession(sync)
+        if !isNull(old) { objectUnref(old) }
+        const size = i64.From(streamSize) else { return }
+        const bound i64 = -1 if size == 0 else size
+        setInteger(source, cString("stream-type"), 2)
+        setInteger(source, cString("format"), 2)
+        setLong(source, cString("size"), bound)
+        sourceCallbacks(source, OnNeed, OnSeek, session)
+    }
+}
+
+fn sendPhase(fd i32, &phase Phase) void {
+    // SAFETY: the live stack record is read only during send.
+    unsafe {
+        const part = Fragment { Data = phaseBytes(&phase) Count = sizeOf<Phase>() }
+        const data [1]Fragment = [part]
+        discard sendParts(fd, 13, data, -1, false)
+    }
+}
+
+extern c fn OnTick(session *Session) i32 as sinty_media_player_tick {
+    // SAFETY: the main-loop source is removed before the session is disposed.
+    unsafe {
+        const pipe = (*session).Pipeline
+        const fd = (*session).FeedFD
+        var phase = Phase {}
+        var state i32 = 1
+        discard queryPosition(pipe, 3, &phase.Position)
+        discard queryDuration(pipe, 3, &phase.Duration)
+        discard elementState(pipe, &state, null<*i32>(), 0)
+        if state == 4 { phase.Flags = 1 }
+        if (*session).Size != 0 { phase.Flags = phase.Flags | 2 }
+        if fd >= 0 { sendPhase(fd, &phase) }
+    }
+    1
+}
+
+fn nextSource(session *Session, &request DataRequest) *void {
+    // SAFETY: caller holds the session lock while checking and updating its feed offset.
+    unsafe {
+        const source = (*session).Feed
+        if isNull(source) || (*session).Offset != request.Offset return null<*void>()
+        (*session).Offset += u64.From(request.Data.Count)
+        return objectRef(source)
+    }
+}
+
+fn pushData(source *void, &request DataRequest) void {
+    // SAFETY: source stays referenced and the packet data outlives the buffer copy.
+    unsafe {
+        const data = request.Data
+        if data.Count == 0 {
+            discard endStream(source)
+            return
+        }
+        const buffer = newBuffer(null<*void>(), data.Count, null<*void>())
+        if isNull(buffer) return
+        discard fillBuffer(buffer, 0, data.Data, data.Count)
+        bufferOffsets(buffer, request.Offset, request.Offset + u64.From(data.Count))
+        discard pushBuffer(source, buffer)
+    }
+}
+
+fn feed(client *Client, message Message) void {
+    // SAFETY: only the main loop detaches client sessions, and it owns this packet buffer.
+    unsafe {
+        const attached = (*client).Session
+        if isNull(attached) return
+        var data = DataRequest { Offset = 0 Data = Fragment { Data = message.Body Count = 0 } }
+        if !DecodeData(message.Body, message.Count, &data) return
+        const session = asSession(attached)
+        const sync = (*session).Sync
+        lockSession(sync)
+        const source = nextSource(session, &data)
+        unlockSession(sync)
+        if isNull(source) return
+        pushData(source, &data)
+        objectUnref(source)
+    }
+}
+
+fn changeRate(pipe *void, rate f64) void {
+    var position i64 = 0
+    // SAFETY: pipe is kept live by the client session.
+    unsafe {
+        discard queryPosition(pipe, 3, &position)
+        if rate > 0 { discard seekRate(pipe, rate, 3, 3, 1, position, 0, -1) }
+    }
+}
+
+fn volume(value f64) f64 {
+    if value < 0.0 return 0.0
+    if value > 10.0 return 10.0
+    value
+}
+
+fn jump(pipe *void, time f64) void {
+    const position = time if time >= 0.0 else 0.0
+    const ns = i64.From(position * 1000000000.0) else { return }
+    // SAFETY: pipe is kept live by the client session.
+    unsafe { discard seekSimple(pipe, 3, 5, ns) }
+}
+
+fn applyTransport(pipe *void, op u32, value f64) void {
+    // SAFETY: the pipeline is kept alive by its session.
+    unsafe {
+        if op == 1 {
+            discard setElementState(pipe, 4)
+            return
+        }
+        if op == 2 {
+            discard setElementState(pipe, 3)
+            return
+        }
+        jump(pipe, value)
+    }
+}
+
+fn applyControl(pipe *void, &control ControlRequest) void {
+    const value = control.Value
+    const op = control.Op
+    // SAFETY: the pipe stays owned by the active session throughout the operation.
+    unsafe {
+        if op <= 3 {
+            applyTransport(pipe, op, value)
+            return
+        }
+        if op == 4 {
+            changeRate(pipe, value)
+            return
+        }
+        if op == 5 {
+            setDouble(pipe, cString("volume"), volume(value))
+            return
+        }
+        const mute i32 = 1 if value != 0.0 else 0
+        setBool(pipe, cString("mute"), mute)
+    }
+}
+
+fn control(client *Client, message Message) void {
+    // SAFETY: the main loop keeps both the client and the packet alive for this operation.
+    unsafe {
+        const attached = (*client).Session
+        if isNull(attached) return
+        const session = asSession(attached)
+        if (*session).FeedFD != (*client).FD return
+        var command = ControlRequest { Op = 0 Value = 0.0 }
+        if DecodeControl(message.Body, message.Count, &command) {
+            applyControl((*session).Pipeline, &command)
+        }
+    }
+}

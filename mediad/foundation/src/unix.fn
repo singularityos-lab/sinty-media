@@ -1,0 +1,100 @@
+package sinty.media
+
+extern c fn allocateBytes(size usize) *u8 as sinty_media_alloc_bytes
+extern c fn copyBytes(target *void, source *const void, size usize) *void as memcpy
+extern c fn socketNative(domain i32, kind i32, protocol i32) i32 as socket
+extern c fn connectNative(fd i32, path *const u8, size usize) i32 as sinty_media_connect
+extern c fn bindNative(fd i32, path *const u8, size usize) i32 as sinty_media_bind
+extern c fn unlinkNative(path *const u8) i32 as sinty_media_unlink
+extern c fn maskNative(mask u32) u32 as umask
+extern c fn listenNative(fd i32, backlog i32) i32 as listen
+extern c fn readSelfPath(out *u8, size usize) isize as sinty_media_executable
+extern c fn ignoreChildren() void as sinty_media_ignore_children
+
+fn terminateText(data *u8, length usize) void {
+    // SAFETY: data was allocated with one spare byte after the text.
+    unsafe { *(data + length) = 0 }
+}
+
+fn copyTerminated(a Fragment, b Fragment) *u8 {
+    // SAFETY: both fragments borrow live data for the duration of the copy.
+    unsafe {
+        const used = a.Count + b.Count
+        const out = allocateBytes(used + 1)
+        if isNull(out) return out
+        if a.Count != 0 { discard copyBytes(out, a.Data, a.Count) }
+        if b.Count != 0 { discard copyBytes(out + a.Count, b.Data, b.Count) }
+        terminateText(out, used)
+        return out
+    }
+}
+
+fn socketPath() *u8 {
+    // SAFETY: GLib supplies static environment strings during initialization.
+    unsafe {
+        const override = getenvNative(cString("SINTY_MEDIAD_SOCKET"))
+        if !isNull(override) {
+            const n = cLength(override)
+            if n < 512 return duplicatePart(override, n)
+            return null<*u8>()
+        }
+        const parent = getenvNative(cString("XDG_RUNTIME_DIR"))
+        if isNull(parent) return null<*u8>()
+        const base = cPart(parent)
+        const suffix = cPart(cString("/sinty-mediad.sock"))
+        if base.Count + suffix.Count >= 512 return null<*u8>()
+        return copyTerminated(base, suffix)
+    }
+}
+
+fn openSocket() i32 {
+    socketNative(1, 524293, 0)
+}
+
+fn connectSocket(path *const u8, length usize) i32 {
+    const fd = openSocket()
+    if fd < 0 return fd
+    // SAFETY: path lasts until the native connect call returns.
+    unsafe {
+        if connectNative(fd, path, length) == 0 return fd
+    }
+    discard closeFD(fd)
+    -1
+}
+
+fn startListener(path *const u8) i32 {
+    // SAFETY: this is single-threaded initialization with a live NUL-terminated path.
+    unsafe {
+        const length = cLength(path)
+        const probe = connectSocket(path, length)
+        if probe >= 0 {
+            discard closeFD(probe)
+            return -2
+        }
+        discard unlinkNative(path)
+        const fd = openSocket()
+        if fd < 0 return fd
+        const old = maskNative(63)
+        const bound = bindNative(fd, path, length)
+        discard maskNative(old)
+        if bound == 0 && listenNative(fd, 16) == 0 return fd
+        discard closeFD(fd)
+        return -1
+    }
+}
+
+fn executable() *u8 {
+    // SAFETY: readlink writes at most 4095 bytes, preserving room for the string terminator.
+    unsafe {
+        const path = allocateBytes(4096)
+        if isNull(path) return path
+        const used = readSelfPath(path, 4095)
+        if used > 0 {
+            const n = usize.From(used) else { panic("executable path size") }
+            terminateText(path, n)
+            return path
+        }
+        deallocate(path)
+        return null<*u8>()
+    }
+}

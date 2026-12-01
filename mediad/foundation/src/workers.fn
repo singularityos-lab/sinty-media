@@ -1,0 +1,142 @@
+package sinty.media
+
+import std.format
+import std.text
+
+extern c fn forkProcess() i32 as fork
+extern c fn duplicateFD(original i32, target i32) i32 as dup2
+extern c fn execWorker(path *const u8, flag *const u8, hex *u8) void as sinty_media_exec_worker
+extern c fn exitWorker(code i32) void as sinty_media_exit
+extern c fn noNewPrivileges() i32 as sinty_media_no_new_privileges
+extern c fn unshareNative(flags i32) i32 as unshare
+extern c fn userNative() u32 as getuid
+extern c fn groupNative() u32 as getgid
+extern c fn writeProc(path *const u8, value String) isize as sinty_media_write_proc
+extern c fn nativeLog(level u32, message *const u8) void as sinty_media_log
+
+fn hexDigit(value u8) u8 {
+    if value < 10 return value + 48
+    value + 87
+}
+
+fn encodedRequest(message Message) *u8 {
+    // SAFETY: the packet data remains readable while we copy it to the worker argument.
+    unsafe {
+        const used = message.Count * 2
+        const data = allocateBytes(used + 1)
+        if isNull(data) return data
+        var i usize = 0
+        while i < message.Count {
+            const octet = *(message.Body + i)
+            *(data + i * 2) = hexDigit(octet >> 4)
+            *(data + (i * 2 + 1)) = hexDigit(octet & 15)
+            i += 1
+        }
+        terminateText(data, used)
+        return data
+    }
+}
+
+fn hexValue(value String, at u64) u64 {
+    const digit = text.ByteAt(value, at) else { return 16 }
+    if digit >= 48 && digit <= 57 return digit - 48
+    if digit >= 97 && digit <= 102 return digit - 87
+    if digit >= 65 && digit <= 70 return digit - 55
+    16
+}
+
+struct WorkerBody {
+    Data *u8
+    Count usize = 0
+}
+
+fn decodeWorker(value String) WorkerBody {
+    const n = text.ByteLen(value)
+    // SAFETY: the decoder fills only the private allocation it created for the request.
+    unsafe {
+        const invalid = WorkerBody { Data = null<*u8>() }
+        if n > 131072 || n % 2 != 0 return invalid
+        const size = usize.From(n / 2)
+        const data = allocateBytes(size + 1)
+        if isNull(data) return invalid
+        if !decodeBytes(value, data, size) {
+            deallocate(data)
+            return invalid
+        }
+        return WorkerBody { Data = data Count = size }
+    }
+}
+
+fn decodeBytes(value String, data *u8, size usize) bool {
+    var at usize = 0
+    // SAFETY: data spans size writable bytes and value supplies two characters per byte.
+    unsafe {
+        while at < size {
+            const i = u64.From(at) * 2
+            const high = hexValue(value, i)
+            const low = hexValue(value, i + 1)
+            if high > 15 || low > 15 return false
+            const octet = u8.From(high * 16 + low) else { return false }
+            *(data + at) = octet
+            at += 1
+        }
+    }
+    true
+}
+
+fn workerFailure(fd i32) void {
+    // SAFETY: both diagnostic strings have process lifetime.
+    unsafe {
+        failure(
+            fd, cString("gst-resource-error-quark"), 1,
+            cString("could not start the isolated worker"), null<*const u8>()
+        )
+    }
+}
+
+fn spawnWorker(client *Client, message Message, mode *const u8) void {
+    // SAFETY: argv and executable are prepared before fork; the child only dup/exec/exits.
+    unsafe {
+        const fd = (*client).FD
+        const data = encodedRequest(message)
+        if isNull(data) {
+            workerFailure(fd)
+            return
+        }
+        const path = (*(*client).Owner).SelfPath
+        const pid = forkProcess()
+        if pid == 0 {
+            discard duplicateFD(fd, 3)
+            execWorker(path, mode, data)
+            exitWorker(127)
+        }
+        deallocate(data)
+        if pid < 0 { workerFailure(fd) }
+    }
+}
+
+fn mapping(id u32) String {
+    const value = format.U32(id)
+    value + " " + value + " 1"
+}
+
+fn sandbox() void {
+    discard noNewPrivileges()
+    const uid = userNative()
+    const gid = groupNative()
+    if unshareNative(1342177280) != 0 {
+        warnSandbox()
+        return
+    }
+    // SAFETY: fixed proc paths refer to this worker's newly created user namespace.
+    unsafe {
+        discard writeProc(cString("/proc/self/setgroups"), "deny")
+        discard writeProc(cString("/proc/self/uid_map"), mapping(uid))
+        discard writeProc(cString("/proc/self/gid_map"), mapping(gid))
+    }
+}
+
+fn warnSandbox() void {
+    // SAFETY: the diagnostic text has process lifetime.
+    unsafe { nativeLog(16, cString("worker runs without a private network namespace")) }
+}

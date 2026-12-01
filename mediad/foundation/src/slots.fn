@@ -1,0 +1,136 @@
+package sinty.media
+
+extern c fn createMemory(name *const u8, flags u32) i32 as memfd_create
+extern c fn resizeMemory(fd i32, size i64) i32 as ftruncate
+extern c fn mapMemory(fd i32, size usize) *u8 as sinty_media_map
+extern c fn unmapMemory(data *void, size usize) i32 as munmap
+extern c fn allocateSlots(size usize) *Slot as sinty_media_alloc_slots
+
+struct Slot {
+    Id i64 = 0
+    FD i32 = -1
+    Size usize = 0
+    Pixels *u8
+    Busy bool = false
+}
+
+struct Slots {
+    Items *Slot
+    NextId i64 = 1
+}
+
+fn emptySlot() Slot {
+    // SAFETY: an empty slot owns no descriptor or mapping.
+    unsafe { return Slot { Pixels = null<*u8>() } }
+}
+
+fn slotAt(&slots Slots, at usize) Slot {
+    // SAFETY: all callers use an index below eight in this initialized table.
+    unsafe { return *(slots.Items + at) }
+}
+
+fn saveSlot(&slots Slots, at usize, value Slot) void {
+    // SAFETY: all callers use an index below eight in this initialized table.
+    unsafe { *(slots.Items + at) = value }
+}
+
+fn newSlots() Slots {
+    // SAFETY: the allocator reserves space for the eight slot records.
+    unsafe {
+        var slots = Slots { Items = allocateSlots(8 * sizeOf<Slot>()) }
+        if isNull(slots.Items) return slots
+        const empty = emptySlot()
+        var at usize = 0
+        while at < 8 {
+            saveSlot(&slots, at, empty)
+            at += 1
+        }
+        return slots
+    }
+}
+
+fn dropSlot(&slot Slot) void {
+    // SAFETY: a populated slot owns one mapping and one descriptor.
+    unsafe {
+        if slot.FD >= 0 {
+            discard unmapMemory(slot.Pixels, slot.Size)
+            discard closeFD(slot.FD)
+        }
+    }
+    slot = emptySlot()
+}
+
+fn dropSlots(&slots Slots) void {
+    if isNull(slots.Items) return
+    var i usize = 0
+    while i < 8 {
+        var slot = slotAt(&slots, i)
+        dropSlot(&slot)
+        i += 1
+    }
+    // SAFETY: the table owns the record allocation and all mappings have been closed.
+    unsafe {
+        deallocate(slots.Items)
+        slots.Items = null<*Slot>()
+    }
+}
+
+fn markSlot(&slots Slots, at usize, busy bool) void {
+    var slot = slotAt(&slots, at)
+    slot.Busy = busy
+    saveSlot(&slots, at, slot)
+}
+
+fn allocateSlot(id i64, size usize) Result<Slot, bool> {
+    const capacity = i64.From(size) else { return .Err(false) }
+    // SAFETY: the C name has static storage. The new descriptor is local until success.
+    unsafe {
+        const fd = createMemory(cString("sinty-media"), 3)
+        if fd < 0 return .Err(false)
+        if resizeMemory(fd, capacity) == 0 {
+            const pixels = mapMemory(fd, size)
+            if !isNull(pixels) return .Ok(Slot { Id = id FD = fd Size = size Pixels = pixels })
+        }
+        discard closeFD(fd)
+    }
+    .Err(false)
+}
+
+struct SlotChoice {
+    Ready i32 = -1
+    Spare i32 = -1
+}
+
+fn inspectSlots(&slots Slots, need usize) SlotChoice {
+    var choice = SlotChoice {}
+    var i usize = 0
+    while i < 8 {
+        const slot = slotAt(&slots, i)
+        const index = i32.From(i) else { panic("slot index") }
+        if !slot.Busy {
+            if slot.FD >= 0 && slot.Size >= need {
+                choice.Ready = index
+                return choice
+            }
+            if choice.Spare < 0 { choice.Spare = index }
+        }
+        i += 1
+    }
+    choice
+}
+
+fn slotFor(&slots Slots, need usize) i32 {
+    if need == 0 || isNull(slots.Items) return -1
+    const choice = inspectSlots(&slots, need)
+    if choice.Ready >= 0 return choice.Ready
+    const index = usize.From(choice.Spare) else { return -1 }
+    const size = ((need - 1) / 4096 + 1) * 4096
+    if size < need return -1
+    var old = slotAt(&slots, index)
+    dropSlot(&old)
+    saveSlot(&slots, index, old)
+    const created = allocateSlot(slots.NextId, size) else { return -1 }
+    saveSlot(&slots, index, created)
+    slots.NextId += 1
+    choice.Spare
+}

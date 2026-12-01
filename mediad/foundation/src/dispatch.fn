@@ -1,0 +1,200 @@
+package sinty.media
+
+struct SessionKey {
+    Data *u8
+    Count usize
+}
+
+fn sessionKey(source Fragment, filter Fragment) SessionKey {
+    // SAFETY: both parts borrow the incoming packet and the resulting key owns a separate copy.
+    unsafe {
+        const used = source.Count + filter.Count + 1
+        const data = allocateBytes(used + 1)
+        if isNull(data) return SessionKey { Data = data Count = 0 }
+        if source.Count > 0 { discard copyBytes(data, source.Data, source.Count) }
+        *(data + source.Count) = 1
+        if filter.Count > 0 {
+            discard copyBytes(data + (source.Count + 1), filter.Data, filter.Count)
+        }
+        terminateText(data, used)
+        return SessionKey { Data = data Count = used }
+    }
+}
+
+fn matchingSession(owner *Service, key SessionKey) *Session {
+    // SAFETY: the main loop holds every entry on the list for the duration of this lookup.
+    unsafe {
+        var item = (*owner).Sessions
+        while !isNull(item) {
+            const session = asSession(item)
+            if hasKey(session, key) return session
+            item = (*session).Next
+        }
+        return null<*Session>()
+    }
+}
+
+fn hasKey(session *Session, key SessionKey) bool {
+    // SAFETY: the session remains on the main-loop list while its key is tested.
+    unsafe {
+        const original = (*session).Key
+        return !isNull(original) && key.Count == (*session).KeyLength && sameKey(key, original)
+    }
+}
+
+fn sameKey(key SessionKey, data *const u8) bool {
+    var at usize = 0
+    // SAFETY: both keys were checked to have equal lengths.
+    unsafe {
+        while at < key.Count {
+            if *(key.Data + at) != *(data + at) return false
+            at += 1
+        }
+    }
+    true
+}
+
+fn startSource(client *Client, &request OpenRequest) *Session {
+    // SAFETY: the main loop holds the active client and request buffer throughout setup.
+    unsafe {
+        const key = sessionKey(request.Source, request.Filter)
+        if isNull(key.Data) return null<*Session>()
+        const current = matchingSession((*client).Owner, key)
+        if !isNull(current) {
+            deallocate(key.Data)
+            return current
+        }
+        var spec = StartSpec {
+            Key = key.Data KeyLength = key.Count Source = request.Source Filter = request.Filter
+        }
+        return startSession(client, &spec)
+    }
+}
+
+fn enoughRoom(session *Session, fd i32) bool {
+    // SAFETY: client setup and seat changes happen on the same main loop.
+    unsafe {
+        if (*session).Count < 64 return true
+        failure(
+            fd, cString("gst-resource-error-quark"), 4,
+            cString("too many clients on this source"), null<*const u8>()
+        )
+        return false
+    }
+}
+
+fn delegated(client *Client, flags u32) bool {
+    // SAFETY: a client is held by an initialized service until it is detached.
+    unsafe { return (flags & 1) != 0 && !(*(*client).Owner).Worker }
+}
+
+fn open(client *Client, message Message) bool {
+    // SAFETY: message is a validated packet borrowed from this main-loop callback.
+    unsafe {
+        if !isNull((*client).Session) return false
+        const empty = Fragment { Data = message.Body Count = 0 }
+        var request = OpenRequest { Flags = 0 Source = empty Filter = empty }
+        if !DecodeOpen(message.Body, message.Count, &request) return false
+        if delegated(client, request.Flags) {
+            spawnWorker(client, message, cString("--worker"))
+            return false
+        }
+        return joinSource(client, &request)
+    }
+}
+
+fn joinSource(client *Client, &request OpenRequest) bool {
+    // SAFETY: the main loop keeps the source session alive until the join completes.
+    unsafe {
+        const session = startSource(client, &request)
+        if isNull(session) return false
+        if !enoughRoom(session, (*client).FD) || !join(session, client) return false
+        if (*session).Count == 1 { discard setElementState((*session).Pipeline, 4) }
+        return true
+    }
+}
+
+extern c fn pointerValue(data *const void) u64 as sinty_media_pointer_value
+
+fn hexWidth(value u64) usize {
+    var rest = value >> 4
+    var digits usize = 1
+    while rest != 0 {
+        digits += 1
+        rest = rest >> 4
+    }
+    digits
+}
+
+fn writeHex(data *u8, value u64, count usize) void {
+    // SAFETY: data spans count bytes and count is the width of the address in hexadecimal.
+    unsafe {
+        var rest = value
+        var position = count
+        while position != 0 {
+            position -= 1
+            const octet = u8.From(rest & 15) else { panic("hex nibble") }
+            *(data + position) = hexDigit(octet)
+            rest = rest >> 4
+        }
+    }
+}
+
+fn playerKey(client *Client) SessionKey {
+    // SAFETY: the client address is stable for the lifetime of this player.
+    unsafe {
+        const address = pointerValue(client)
+        const digits = hexWidth(address)
+        const count = digits + 5
+        const data = allocateBytes(count + 1)
+        if isNull(data) return SessionKey { Data = data Count = 0 }
+        discard copyBytes(data, cString("play"), 4)
+        *(data + 4) = 1
+        writeHex(data + 5, address, digits)
+        terminateText(data, count)
+        return SessionKey { Data = data Count = count }
+    }
+}
+
+fn play(client *Client, message Message) bool {
+    // SAFETY: the incoming packet lives through player setup and the worker spawn.
+    unsafe {
+        if !isNull((*client).Session) return false
+        const empty = Fragment { Data = message.Body Count = 0 }
+        var request = PlayRequest { Flags = 0 Size = 0 Filter = empty }
+        if !DecodePlay(message.Body, message.Count, &request) return false
+        if delegated(client, request.Flags) {
+            spawnWorker(client, message, cString("--player"))
+            return false
+        }
+        const key = playerKey(client)
+        if isNull(key.Data) return false
+        var spec = StartSpec {
+            Key = key.Data KeyLength = key.Count Source = empty Filter = request.Filter
+            Player = true Size = request.Size
+        }
+        const session = startSession(client, &spec)
+        if isNull(session) return false
+        return join(session, client)
+    }
+}
+
+fn handleMedia(client *Client, message Message) bool {
+    if message.Kind == 1 return open(client, message)
+    if message.Kind == 9 return play(client, message)
+    if message.Kind == 2 return releaseMessage(client, message)
+    if message.Kind == 10 {
+        feed(client, message)
+        return true
+    }
+    if message.Kind == 12 {
+        control(client, message)
+        return true
+    }
+    false
+}
+
+fn releaseMessage(client *Client, message Message) bool {
+    if message.Count >= 8 { releaseClient(client, longAt(message.Body, 0)) }
+    true
+}

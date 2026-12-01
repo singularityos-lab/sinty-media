@@ -1,0 +1,91 @@
+package sinty.media
+
+extern c fn doubleBits(bits u64) f64 as sinty_media_double_bits
+
+struct OpenRequest {
+    Flags u32
+    Source Fragment
+    Filter Fragment
+}
+
+struct PlayRequest {
+    Flags u32
+    Size u64
+    Filter Fragment
+}
+
+struct DataRequest {
+    Offset u64
+    Data Fragment
+}
+
+struct ControlRequest {
+    Op u32
+    Value f64
+}
+
+fn longAt(data *const u8, offset usize) u64 {
+    u64.From(wordAt(data, offset)) | (u64.From(wordAt(data, offset + 4)) << 32)
+}
+
+fn splitInto(data *const u8, size usize, &parts [Fragment]) usize {
+    // SAFETY: the caller holds the input alive and the slice supplies its writable capacity.
+    unsafe { return Split(data, size, parts.pointer, len(parts)) }
+}
+
+extern c fn DecodeOpen(
+    data *const u8,
+    size usize,
+    &out OpenRequest
+) bool as sinty_media_decode_open {
+    if size < 4 return false
+    const empty = Fragment { Data = data Count = 0 }
+    var parts [2]Fragment = [empty, empty]
+    // SAFETY: the body includes the complete flags word and any following strings.
+    unsafe {
+        if splitInto(data + 4, size - 4, &parts) < 2 return false
+    }
+    out = OpenRequest { Flags = wordAt(data, 0) Source = parts[0] Filter = parts[1] }
+    true
+}
+
+extern c fn DecodePlay(
+    data *const u8,
+    size usize,
+    &out PlayRequest
+) bool as sinty_media_decode_play {
+    if size < 16 return false
+    var parts [1]Fragment = [Fragment { Data = data Count = 0 }]
+    // SAFETY: the body includes the complete player header and any following filter.
+    unsafe { discard splitInto(data + 16, size - 16, &parts) }
+    out = PlayRequest { Flags = wordAt(data, 0) Size = longAt(data, 8) Filter = parts[0] }
+    true
+}
+
+extern c fn DecodeData(
+    data *const u8,
+    size usize,
+    &out DataRequest
+) bool as sinty_media_decode_data {
+    if size < 8 return false
+    const offset = longAt(data, 0)
+    // SAFETY: the bytes after the offset are a borrowed slice of the input.
+    unsafe {
+        const payload = Fragment { Data = data + 8 Count = size - 8 }
+        out = DataRequest { Offset = offset Data = payload }
+    }
+    true
+}
+
+extern c fn DecodeControl(
+    data *const u8,
+    size usize,
+    &out ControlRequest
+) bool as sinty_media_decode_control {
+    if size < 16 return false
+    const op = wordAt(data, 0)
+    if op < 1 || op > 6 return false
+    // SAFETY: doubleBits copies a complete native binary64 value.
+    unsafe { out = ControlRequest { Op = op Value = doubleBits(longAt(data, 8)) } }
+    true
+}

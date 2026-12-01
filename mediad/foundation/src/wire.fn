@@ -1,0 +1,142 @@
+package sinty.media
+
+extern c fn closeFD(fd i32) i32 as close
+
+struct Head {
+    Kind u32
+    Size u32
+}
+
+struct Fragment {
+    Data *const u8
+    Count usize
+}
+
+struct Message {
+    Kind u32 = 0
+    Body *u8
+    Count usize = 0
+    FD i32 = -1
+}
+
+extern c fn sendPacket(
+    fd i32,
+    &header Head,
+    parts *const Fragment,
+    count usize,
+    pass i32,
+    nonblock bool
+) bool as sinty_media_send_packet
+
+extern c fn recvPacket(
+    fd i32,
+    data *u8,
+    size usize,
+    &pass i32,
+    &truncated i32
+) isize as sinty_media_recv_packet
+
+
+fn knownKind(kind u32) bool {
+    kind >= 1 && kind <= 13
+}
+
+fn bodySize(parts *const Fragment, count usize) Result<u32, bool> {
+    if count > 7 return .Err(false)
+    var i usize = 0
+    var n u32 = 0
+    // SAFETY: count is at most seven and the caller provides that many fragments.
+    unsafe {
+        while i < count {
+            const size = u32.From((*(parts + i)).Count) else { return .Err(false) }
+            if size > 4294967295 - n return .Err(false)
+            n += size
+            i += 1
+        }
+    }
+    .Ok(n)
+}
+
+extern c fn Send(
+    fd i32,
+    kind u32,
+    parts *const Fragment,
+    count usize,
+    pass i32,
+    nonblock bool
+) bool as sinty_media_send {
+    if !knownKind(kind) return false
+    const size = bodySize(parts, count) else { return false }
+    var header = Head { Kind = kind Size = size }
+    // SAFETY: sendPacket reads a local header and the caller's fragment list synchronously.
+    unsafe { return sendPacket(fd, &header, parts, count, pass, nonblock) }
+}
+
+fn wordAt(data *const u8, offset usize) u32 {
+    // SAFETY: the parser only reads complete 32-bit words within the received header.
+    unsafe {
+        const a = u32.From(*(data + offset))
+        const b = u32.From(*(data + (offset + 1)))
+        const c = u32.From(*(data + (offset + 2)))
+        const d = u32.From(*(data + (offset + 3)))
+        return a | (b << 8) | (c << 16) | (d << 24)
+    }
+}
+
+fn unpack(data *u8, n usize, pass i32, &out Message) bool {
+    const headSize usize = 8
+    if n < headSize return false
+    const kind = wordAt(data, 0)
+    if !knownKind(kind) || usize.From(wordAt(data, 4)) != n - headSize return false
+    // SAFETY: n includes the complete header; the remainder belongs to the caller's buffer.
+    unsafe { out = Message { Kind = kind Body = data + headSize Count = n - headSize FD = pass } }
+    true
+}
+
+extern c fn Receive(
+    fd i32,
+    data *u8,
+    capacity usize,
+    &out Message
+) bool as sinty_media_receive {
+    var pass i32 = -1
+    var truncated i32 = 0
+    // SAFETY: data spans capacity writable bytes for the duration of recvPacket.
+    unsafe {
+        const read = recvPacket(fd, data, capacity, &pass, &truncated)
+        const n = usize.From(read) else { return false }
+        if truncated == 0 && unpack(data, n, pass, &out) return true
+        if pass >= 0 { discard closeFD(pass) }
+        return false
+    }
+}
+
+fn nextZero(data *const u8, from usize, end usize) usize {
+    var i = from
+    // SAFETY: data spans at least end readable bytes.
+    unsafe {
+        while i < end && *(data + i) != 0 { i += 1 }
+    }
+    i
+}
+
+extern c fn Split(
+    data *const u8,
+    size usize,
+    out *Fragment,
+    room usize
+) usize as sinty_media_split {
+    var first usize = 0
+    var count usize = 0
+    // SAFETY: data and out span size bytes and room fragments and are disjoint.
+    unsafe {
+        while count < room {
+            const last = nextZero(data, first, size)
+            *(out + count) = Fragment { Data = data + first Count = last - first }
+            count += 1
+            if last == size return count
+            first = last + 1
+        }
+    }
+    count
+}

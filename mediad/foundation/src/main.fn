@@ -1,0 +1,228 @@
+package sinty.media
+
+import std.text
+
+extern c fn allocateService(size usize) *Service as sinty_media_alloc_service
+extern c fn initGStreamer(argc *i32, argv ***u8) void as gst_init
+extern c fn mainLoop(context *void, running i32) *void as g_main_loop_new
+extern c fn runLoop(loop *void) void as g_main_loop_run
+extern c fn quitLoop(loop *void) void as g_main_loop_quit
+extern c fn freeLoop(loop *void) void as g_main_loop_unref
+
+extern c fn watchClient(
+    fd i32,
+    kind u32,
+    callback extern c fn(i32, u32, *Client) i32,
+    client *Client
+) u32 as g_unix_fd_add
+
+extern c fn watchListener(
+    fd i32,
+    kind u32,
+    callback extern c fn(i32, u32, *Service) i32,
+    owner *Service
+) u32 as sinty_media_watch_listener
+
+extern c fn watchSignal(
+    signal i32,
+    callback extern c fn(*Service) i32,
+    owner *Service
+) u32 as g_unix_signal_add
+
+extern c fn acceptNative(fd i32, sockaddr *void, length *u32, flags i32) i32 as accept4
+extern c fn debugCategory() *void as sinty_media_debug_new
+extern c fn debugNote(category *void, label *const u8, detail *const u8) void as sinty_media_note
+extern c fn decoderFactories() *void as sinty_media_decoders
+extern c fn nextFactory(item *void) *void as sinty_media_decoders_next
+extern c fn factoryValue(item *void) *void as sinty_media_decoders_value
+extern c fn freeFactories(list *void) void as gst_plugin_feature_list_free
+extern c fn factoryInfo(
+    feature *void,
+    key *const u8
+) *const u8 as gst_element_factory_get_metadata
+extern c fn containsNative(value *const u8, needle *const u8) *const u8 as g_strrstr
+extern c fn setRank(feature *void, rank u32) void as gst_plugin_feature_set_rank
+extern c fn objectName(object *void) *u8 as gst_object_get_name
+
+fn preferHardware(debug *void) void {
+    // SAFETY: the retained factory list keeps each decoder available until ranking finishes.
+    unsafe {
+        if !isNull(getenvNative(cString("SINTY_MEDIAD_SOFTWARE"))) return
+        const list = decoderFactories()
+        var item = list
+        while !isNull(item) {
+            preferFactory(factoryValue(item), debug)
+            item = nextFactory(item)
+        }
+        freeFactories(list)
+    }
+}
+
+fn preferFactory(feature *void, debug *void) void {
+    // SAFETY: feature comes from a retained decoder factory list.
+    unsafe {
+        const klass = factoryInfo(feature, cString("klass"))
+        if isNull(klass) || isNull(containsNative(klass, cString("Hardware"))) return
+        setRank(feature, 320)
+        const name = objectName(feature)
+        if !isNull(name) { debugNote(debug, cString("hardware decoder preferred: "), name) }
+        freeGLib(name)
+    }
+}
+
+fn destroyClient(client *Client) void {
+    // SAFETY: the main-loop callback stops dispatching this client when it returns.
+    unsafe {
+        const owner = (*client).Owner
+        const session = leave(client)
+        destroy(session)
+        discard closeFD((*client).FD)
+        freeGLib((*client).Caps)
+        deallocate((*client).Known)
+        deallocate(client)
+        if (*owner).Worker { quitLoop((*owner).Loop) }
+    }
+}
+
+fn readClient(fd i32, client *Client) bool {
+    // SAFETY: all client reads use the main loop's shared packet buffer sequentially.
+    unsafe {
+        const packet = (*(*client).Owner).Packet
+        var message = Message { Body = packet }
+        if !Receive(fd, packet, 65536, &message) return false
+        if message.FD >= 0 { discard closeFD(message.FD) }
+        return handleMedia(client, message)
+    }
+}
+
+extern c fn OnClient(fd i32, condition u32, client *Client) i32 as sinty_media_client {
+    if (condition & 24) != 0 && (condition & 1) == 0 {
+        destroyClient(client)
+        return 0
+    }
+    if readClient(fd, client) return 1
+    destroyClient(client)
+    0
+}
+
+fn attachClient(fd i32, client *Client) bool {
+    // SAFETY: client storage lives until the watch removes itself or the loop exits.
+    unsafe {
+        (*client).Watch = watchClient(fd, 25, OnClient, client)
+        return (*client).Watch != 0
+    }
+}
+
+extern c fn OnListener(fd i32, condition u32, owner *Service) i32 as sinty_media_listen {
+    discard condition
+    // SAFETY: the calling main loop owns the listener and service.
+    unsafe {
+        const accepted = acceptNative(fd, null<*void>(), null<*u32>(), 524288)
+        if accepted < 0 return 1
+        const client = newClient(owner, accepted)
+        if isNull(client) {
+            discard closeFD(accepted)
+            return 1
+        }
+        if !attachClient(accepted, client) { destroyClient(client) }
+    }
+    1
+}
+
+extern c fn OnQuit(owner *Service) i32 as sinty_media_quit {
+    // SAFETY: the signal source only runs while owner and its loop are alive.
+    unsafe { quitLoop((*owner).Loop) }
+    0
+}
+
+fn createService(worker bool) *Service {
+    // SAFETY: all fields are set before any main-loop sources can reference the service.
+    unsafe {
+        const path = executable()
+        if isNull(path) return null<*Service>()
+        const owner = allocateService(sizeOf<Service>())
+        if isNull(owner) {
+            deallocate(path)
+            return owner
+        }
+        *owner = Service {
+            Loop = mainLoop(null<*void>(), 0) Packet = allocateBytes(65536)
+            Debug = debugCategory() Sessions = null<*void>() SelfPath = path Worker = worker
+        }
+        if isNull((*owner).Packet) {
+            freeLoop((*owner).Loop)
+            deallocate(path)
+            deallocate(owner)
+            return null<*Service>()
+        }
+        return owner
+    }
+}
+
+fn serve(owner *Service) i32 {
+    // SAFETY: the socket and its path remain owned until the main loop returns.
+    unsafe {
+        const path = socketPath()
+        if isNull(path) return listenerFailure()
+        const fd = startListener(path)
+        if fd < 0 {
+            freeGLib(path)
+            if fd == -2 return 0
+            return listenerFailure()
+        }
+        discard watchListener(fd, 1, OnListener, owner)
+        discard watchSignal(15, OnQuit, owner)
+        discard watchSignal(2, OnQuit, owner)
+        runLoop((*owner).Loop)
+        discard closeFD(fd)
+        discard unlinkNative(path)
+        freeGLib(path)
+        return 0
+    }
+}
+
+fn listenerFailure() i32 {
+    // SAFETY: the message has process lifetime.
+    unsafe { nativeLog(8, cString("could not listen on the session socket")) }
+    1
+}
+
+fn worker(owner *Service, argument String, player bool) i32 {
+    const raw = decodeWorker(argument)
+    if isNull(raw.Data) return 2
+    sandbox()
+    // SAFETY: the worker inherits fd 3 and retains its parsed packet through setup.
+    unsafe {
+        const client = newClient(owner, 3)
+        if isNull(client) {
+            deallocate(raw.Data)
+            return 1
+        }
+        const kind u32 = 9 if player else 1
+        const message = Message { Kind = kind Body = raw.Data Count = raw.Count }
+        const ready = handleMedia(client, message)
+        deallocate(raw.Data)
+        if !ready || !attachClient(3, client) {
+            destroyClient(client)
+            return 1
+        }
+        runLoop((*owner).Loop)
+        return 0
+    }
+}
+
+fn main(args [String]) i32 {
+    // SAFETY: initialization runs once before worker or server callbacks are installed.
+    unsafe { initGStreamer(null<*i32>(), null<***u8>()) }
+    ignoreChildren()
+    const workerMode = len(args) != 0
+    const owner = createService(workerMode)
+    if isNull(owner) return 1
+    // SAFETY: createService fully initialized owner before returning.
+    unsafe { preferHardware((*owner).Debug) }
+    if !workerMode return serve(owner)
+    if len(args) < 2 return 2
+    const player = text.Equal(args[0], "--player")
+    if !player && !text.Equal(args[0], "--worker") return 2
+    worker(owner, args[1], player)
+}

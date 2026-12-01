@@ -1,0 +1,137 @@
+package sinty.media
+
+struct GError {
+    Domain u32
+    Code i32
+    Message *u8
+}
+
+struct ErrorSlot {
+    Failure *GError
+    Debug *u8
+}
+
+extern c fn parseBin(
+    description *const u8,
+    ghost i32,
+    &error ErrorSlot
+) *void as sinty_media_parse_bin
+
+extern c fn newPipeline(name *const u8) *void as gst_pipeline_new
+extern c fn newElement(kind *const u8, name *const u8) *void as gst_element_factory_make
+extern c fn addElement(bin *void, element *void) i32 as gst_bin_add
+extern c fn addLink(from *void, to *void) i32 as gst_element_link
+extern c fn objectUnref(object *void) void as gst_object_unref
+extern c fn objectRef(object *void) *void as gst_object_ref
+extern c fn setSinkCaps(sink *void, caps *void) void as gst_app_sink_set_caps
+extern c fn parseCaps(description *const u8) *void as gst_caps_from_string
+extern c fn capsUnref(caps *void) void as gst_caps_unref
+extern c fn duplicatePart(data *const u8, length usize) *u8 as g_strndup
+extern c fn getenvNative(name *const u8) *const u8 as g_getenv
+extern c fn coreError() u32 as gst_core_error_quark
+
+extern c fn setError(
+    &error ErrorSlot,
+    domain u32,
+    code i32,
+    message *const u8
+) void as sinty_media_error_literal
+
+extern c fn setBool(object *void, prop *const u8, value i32) void as sinty_media_property_bool
+extern c fn setText(
+    object *void,
+    prop *const u8,
+    value *const u8
+) void as sinty_media_property_text
+extern c fn setObject(object *void, prop *const u8, value *void) void as sinty_media_property_object
+
+fn setFilter(sink *void, filter Fragment) void {
+    if filter.Count == 0 return
+    // SAFETY: the source borrows filter data for the duration of this call.
+    unsafe {
+        const description = duplicatePart(filter.Data, filter.Count)
+        if isNull(description) return
+        const caps = parseCaps(description)
+        freeGLib(description)
+        if !isNull(caps) {
+            setSinkCaps(sink, caps)
+            capsUnref(caps)
+        }
+    }
+}
+
+fn newSink(filter Fragment) *void {
+    // SAFETY: element and property names are process-lifetime strings.
+    unsafe {
+        const sink = newElement(cString("appsink"), cString("out"))
+        if !isNull(sink) {
+            setFilter(sink, filter)
+            setBool(sink, cString("enable-last-sample"), 0)
+        }
+        return sink
+    }
+}
+
+fn parseSource(source Fragment, &error ErrorSlot) *void {
+    // SAFETY: source borrows a live, length-delimited fragment from the open request.
+    unsafe {
+        const description = duplicatePart(source.Data, source.Count)
+        if isNull(description) return null<*void>()
+        const bin = parseBin(description, 1, &error)
+        freeGLib(description)
+        return bin
+    }
+}
+
+fn buildSource(source Fragment, filter Fragment, &error ErrorSlot) *void {
+    // SAFETY: this call owns the pipeline and newly constructed elements until return.
+    unsafe {
+        const bin = parseSource(source, &error)
+        if isNull(bin) return bin
+        const pipe = newPipeline(cString("sinty-mediad"))
+        const sink = newSink(filter)
+        if isNull(pipe) || isNull(sink) {
+            objectUnref(bin)
+            if !isNull(pipe) { objectUnref(pipe) }
+            if !isNull(sink) { objectUnref(sink) }
+            return null<*void>()
+        }
+        discard addElement(pipe, bin)
+        discard addElement(pipe, sink)
+        setBool(sink, cString("sync"), 0)
+        if addLink(bin, sink) != 0 return pipe
+        setError(&error, coreError(), 7, cString("could not link the delegated source"))
+        objectUnref(pipe)
+        return null<*void>()
+    }
+}
+
+fn setPlayerAudio(pipe *void, &error ErrorSlot) bool {
+    // SAFETY: GLib getenv borrows process environment and the local pipeline is still alive.
+    unsafe {
+        const description = getenvNative(cString("SINTY_MEDIAD_AUDIO_SINK"))
+        if isNull(description) return true
+        const audio = parseBin(description, 1, &error)
+        if isNull(audio) return false
+        setObject(pipe, cString("audio-sink"), audio)
+        return true
+    }
+}
+
+fn buildPlayer(filter Fragment, &error ErrorSlot) *void {
+    // SAFETY: this call owns playbin and its new sink until return.
+    unsafe {
+        const pipe = newElement(cString("playbin3"), cString("sinty-mediad"))
+        if isNull(pipe) return pipe
+        const sink = newSink(filter)
+        if isNull(sink) {
+            objectUnref(pipe)
+            return null<*void>()
+        }
+        setText(pipe, cString("uri"), cString("appsrc://"))
+        setObject(pipe, cString("video-sink"), sink)
+        if setPlayerAudio(pipe, &error) return pipe
+        objectUnref(pipe)
+        return null<*void>()
+    }
+}

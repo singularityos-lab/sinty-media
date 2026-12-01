@@ -1,0 +1,222 @@
+package sinty.media
+
+extern c fn removeSource(watch u32) i32 as g_source_remove
+extern c fn binElement(bin *void, name *const u8) *void as gst_bin_get_by_name
+extern c fn getObject(object *void, prop *const u8) *void as sinty_media_get_object
+
+extern c fn watchBus(
+    bus *void,
+    onMessage extern c fn(*void, *void, *Session) i32,
+    session *Session
+) u32 as gst_bus_add_watch
+
+extern c fn watchTime(
+    interval u32,
+    tick extern c fn(*Session) i32,
+    session *Session
+) u32 as g_timeout_add
+
+extern c fn sinkCallbacks(
+    sink *void,
+    cb extern c fn(*void, *Session) i32,
+    session *Session
+) void as sinty_media_sink_callbacks
+
+extern c fn playerSetup(
+    pipe *void,
+    cb extern c fn(*void, *void, *Session) void,
+    session *Session
+) void as sinty_media_player_setup
+
+fn registerSession(session *Session) void {
+    // SAFETY: the main loop serializes mutations of the service's linked list.
+    unsafe {
+        const owner = (*session).Owner
+        setNext(session, (*owner).Sessions)
+        setFirst(owner, session)
+    }
+}
+
+fn setNext(session *Session, next *void) void {
+    // SAFETY: only the main loop mutates the session list.
+    unsafe { (*session).Next = next }
+}
+
+fn setFirst(owner *Service, session *void) void {
+    // SAFETY: owner stays active until its session list is disposed.
+    unsafe { (*owner).Sessions = session }
+}
+
+fn unlinkSession(owner *Service, previous *Session, next *void) void {
+    if isNull(previous) {
+        setFirst(owner, next)
+    } else {
+        setNext(previous, next)
+    }
+}
+
+fn eraseSession(session *Session) void {
+    // SAFETY: a stopped session can be unlinked on the main loop.
+    unsafe {
+        const owner = (*session).Owner
+        var item = (*owner).Sessions
+        var previous = null<*Session>()
+        while !isNull(item) {
+            const current = asSession(item)
+            if current == session {
+                const next = (*current).Next
+                unlinkSession(owner, previous, next)
+                return
+            }
+            previous = current
+            item = (*current).Next
+        }
+    }
+}
+
+fn discardFrames(session *Session) void {
+    var at usize = 0
+    // SAFETY: no callbacks run after GStreamer transitions the pipeline to NULL.
+    unsafe {
+        while at < (*session).Held.Count {
+            const frame = heldAt(&(*session).Held, at)
+            dropFrame(session, frame)
+            at += 1
+        }
+    }
+}
+
+fn sessionNote(session *Session, label *const u8) void {
+    // SAFETY: the linked session owns its key until destroy releases it.
+    unsafe { debugNote((*(*session).Owner).Debug, label, (*session).Key) }
+}
+
+fn destroy(session *Session) void {
+    if isNull(session) return
+    stopSamples(session)
+    // SAFETY: all bus and tick sources are removed before the corresponding data are freed.
+    unsafe {
+        sessionNote(session, cString("session stopped: "))
+        const pipe = (*session).Pipeline
+        discard setElementState(pipe, 1)
+        const bus = (*session).BusWatch
+        const tick = (*session).Tick
+        if bus != 0 { discard removeSource(bus) }
+        if tick != 0 { discard removeSource(tick) }
+        const feed = (*session).Feed
+        if !isNull(feed) { objectUnref(feed) }
+        objectUnref(pipe)
+        discardFrames(session)
+        eraseSession(session)
+        deallocate((*session).Key)
+        freeSessionStorage(session)
+    }
+}
+
+fn setFeedFD(session *Session, fd i32) void {
+    // SAFETY: the session is not published when its player feed is initialized.
+    unsafe { (*session).FeedFD = fd }
+}
+
+fn playerSink(session *Session, size u64, fd i32) *void {
+    // SAFETY: player callback data remain valid for the life of this pipeline.
+    unsafe {
+        (*session).Size = size
+        setFeedFD(session, fd)
+        const pipe = (*session).Pipeline
+        playerSetup(pipe, OnSourceSetup, session)
+        (*session).Tick = watchTime(250, OnTick, session)
+        return getObject(pipe, cString("video-sink"))
+    }
+}
+
+fn addPipelineBus(session *Session, pipe *void) void {
+    // SAFETY: a fresh reference keeps the bus alive through watch installation.
+    unsafe {
+        const bus = elementBus(pipe)
+        (*session).BusWatch = watchBus(bus, OnBus, session)
+        objectUnref(bus)
+    }
+}
+
+fn sourceSink(session *Session, player bool, size u64, fd i32) *void {
+    if player return playerSink(session, size, fd)
+    // SAFETY: a source pipeline owns the named appsink until it stops.
+    unsafe { return binElement((*session).Pipeline, cString("out")) }
+}
+
+fn prepareSession(session *Session, player bool, size u64, fd i32) bool {
+    // SAFETY: all native callbacks are registered with stable session storage.
+    unsafe {
+        const pipe = (*session).Pipeline
+        const sink = sourceSink(session, player, size, fd)
+        if isNull(sink) return false
+        sinkCallbacks(sink, OnSample, session)
+        objectUnref(sink)
+        addPipelineBus(session, pipe)
+        const paused = setElementState(pipe, 3)
+        if paused == 0 {
+            popError(pipe, fd)
+            return false
+        }
+        (*session).Live = paused == 3
+        return true
+    }
+}
+
+struct StartSpec {
+    Key *u8
+    KeyLength usize
+    Source Fragment
+    Filter Fragment
+    Player bool = false
+    Size u64 = 0
+}
+
+fn buildPipe(&spec StartSpec, &error ErrorSlot) *void {
+    if spec.Player return buildPlayer(spec.Filter, &error)
+    buildSource(spec.Source, spec.Filter, &error)
+}
+
+fn reportBuildError(fd i32, &problem ErrorSlot) void {
+    // SAFETY: this error pair is local to the failed setup.
+    unsafe {
+        if !isNull(problem.Failure) {
+            sendBusError(fd, &problem)
+            return
+        }
+        failure(
+            fd, cString("gst-core-error-quark"), 12,
+            cString("could not build the delegated source"), null<*const u8>()
+        )
+    }
+}
+
+fn startSession(client *Client, &spec StartSpec) *Session {
+    // SAFETY: owner and client are held by the main loop until the setup returns.
+    unsafe {
+        var problem = emptyError()
+        const pipe = buildPipe(&spec, &problem)
+        const fd = (*client).FD
+        if isNull(pipe) {
+            reportBuildError(fd, &problem)
+            dropError(&problem)
+            deallocate(spec.Key)
+            return null<*Session>()
+        }
+        dropError(&problem)
+        const session = newSession((*client).Owner, spec.Key, spec.KeyLength, pipe)
+        if isNull(session) {
+            objectUnref(pipe)
+            deallocate(spec.Key)
+            return session
+        }
+        if !prepareSession(session, spec.Player, spec.Size, fd) {
+            destroy(session)
+            return null<*Session>()
+        }
+        registerSession(session)
+        sessionNote(session, cString("session started: "))
+        return session
+    }
+}

@@ -1,0 +1,251 @@
+package sinty.media
+
+extern c fn pullSample(sink *void) *void as gst_app_sink_pull_sample
+extern c fn sampleBuffer(sample *void) *void as gst_sample_get_buffer
+extern c fn sampleCaps(sample *void) *void as gst_sample_get_caps
+extern c fn unrefSample(sample *void) void as gst_sample_unref
+extern c fn bufferMemoryCount(buffer *void) u32 as gst_buffer_n_memory
+extern c fn bufferMemory(buffer *void, index u32) *void as gst_buffer_peek_memory
+extern c fn isFDMemory(memory *void) i32 as gst_is_fd_memory
+extern c fn isDMAMemory(memory *void) i32 as gst_is_dmabuf_memory
+extern c fn memoryFD(memory *void) i32 as gst_fd_memory_get_fd
+extern c fn bufferRef(buffer *void) *void as gst_buffer_ref
+extern c fn bufferUnref(buffer *void) void as gst_buffer_unref
+extern c fn bufferSize(buffer *void) usize as gst_buffer_get_size
+extern c fn extractBuffer(buffer *void, off usize, data *u8, size usize) usize as gst_buffer_extract
+extern c fn capsText(caps *void) *u8 as gst_caps_to_string
+extern c fn freeGLib(data *void) void as g_free
+extern c fn duplicateText(data *const u8) *u8 as g_strdup
+fn cLength(value *const u8) usize {
+    var at usize = 0
+    // SAFETY: value references a NUL-terminated string supplied by GLib.
+    unsafe { while *(value + at) != 0 { at += 1 } }
+    at
+}
+
+fn equalText(a *const u8, b *const u8) bool {
+    var at usize = 0
+    // SAFETY: both inputs are live NUL-terminated strings supplied by GLib.
+    unsafe {
+        while *(a + at) == *(b + at) {
+            if *(a + at) == 0 return true
+            at += 1
+        }
+    }
+    false
+}
+
+struct Frame {
+    Id u64
+    Slot i64 = 0
+    Flags u32 = 0
+    BufferFlags u32 = 0
+    Offset u64 = 0
+    Size u64 = 0
+    MaxSize u64 = 0
+    PTS u64 = 0
+    DTS u64 = 0
+    Duration u64 = 0
+}
+
+extern c fn collectFrame(buffer *void, &frame Frame) void as sinty_media_frame_info
+extern c fn collectMemory(memory *void, &frame Frame) void as sinty_media_memory_info
+extern c fn frameBytes(&frame Frame) *const u8 as sinty_media_frame_bytes
+
+fn sendParts(fd i32, kind u32, parts [Fragment], pass i32, nonblock bool) bool {
+    // SAFETY: the fragment slice and all borrowed data remain alive until send returns.
+    unsafe { return Send(fd, kind, parts.pointer, len(parts), pass, nonblock) }
+}
+
+fn sendCaps(client *Client, caps *void) bool {
+    // SAFETY: the held session lock protects client metadata.
+    unsafe {
+        const text = capsText(caps)
+        if isNull(text) return false
+        const current = (*client).Caps
+        if !isNull(current) && equalText(current, text) {
+            freeGLib(text)
+            return true
+        }
+        freeGLib(current)
+        (*client).Caps = null<*u8>()
+        const parts [1]Fragment = [Fragment { Data = text Count = cLength(text) + 1 }]
+        const sent = sendParts((*client).FD, 5, parts, -1, false)
+        if sent { (*client).Caps = duplicateText(text) }
+        freeGLib(text)
+        return sent
+    }
+}
+
+fn frameMemory(buffer *void) *void {
+    // SAFETY: these reads only borrow the buffer for the duration of a sample.
+    unsafe {
+        if bufferMemoryCount(buffer) == 1 return bufferMemory(buffer, 0)
+        return null<*void>()
+    }
+}
+
+fn findSlot(session *Session, bytes usize) i32 {
+    // SAFETY: we hold the session lock. Waiting returns only after reacquiring that lock.
+    unsafe {
+        var index = slotFor(&(*session).Slots, bytes)
+        while index < 0 && !(*session).Live && !(*session).Closing {
+            waitSession((*session).Sync)
+            index = slotFor(&(*session).Slots, bytes)
+        }
+        return index
+    }
+}
+
+fn useSlot(session *Session, buffer *void, &frame Frame, &held Held) bool {
+    // SAFETY: sample data and slot assignments are protected by the session lock.
+    unsafe {
+        const bytes = bufferSize(buffer)
+        const index = findSlot(session, bytes if bytes > 0 else 1)
+        if (*session).Closing return false
+        const at = usize.From(index) else { return false }
+        const slot = slotAt(&(*session).Slots, at)
+        discard extractBuffer(buffer, 0, slot.Pixels, bytes)
+        markSlot(&(*session).Slots, at, true)
+        held.Slot = index
+        frame.Slot = slot.Id
+        frame.Size = u64.From(bytes)
+        frame.MaxSize = u64.From(slot.Size)
+        return true
+    }
+}
+
+fn dropFrame(session *Session, held Held) void {
+    // SAFETY: the caller holds the session lock or has quiesced the pipeline.
+    unsafe {
+        if !isNull(held.Buffer) { bufferUnref(held.Buffer) }
+        if held.Slot >= 0 {
+            const at = usize.From(held.Slot) else { panic("slot index") }
+            markSlot(&(*session).Slots, at, false)
+        }
+    }
+}
+
+fn awaitSeat(session *Session, client *Client, seat usize) bool {
+    // SAFETY: the session lock governs both the seat and its client's outstanding count.
+    unsafe {
+        while !(*session).Live && !(*session).Closing && seatAt((*session).Seats, seat) == client {
+            if (*client).Outstanding < 4 return true
+            waitSession((*session).Sync)
+        }
+        return !(*session).Closing && seatAt((*session).Seats, seat) == client &&
+            (*client).Outstanding < 4
+    }
+}
+
+fn sendFrame(
+    session *Session,
+    client *Client,
+    &frame Frame,
+    &held Held,
+    pass i32
+) bool {
+    // SAFETY: the session lock protects the frame slots and both views of slot identities.
+    unsafe {
+        var fd = pass
+        const live = (*session).Live
+        const at = usize.From(held.Slot) else { return sendFrameBytes(client, &frame, fd, live) }
+        if knownAt((*client).Known, at) != frame.Slot {
+            fd = slotAt(&(*session).Slots, at).FD
+        }
+        if !sendFrameBytes(client, &frame, fd, (*session).Live) return false
+        setKnown((*client).Known, at, frame.Slot)
+        return true
+    }
+}
+
+fn sendFrameBytes(client *Client, &frame Frame, fd i32, live bool) bool {
+    // SAFETY: the fragment reads the live stack frame for the synchronous socket write.
+    unsafe {
+        const data = frameBytes(&frame)
+        const parts [1]Fragment = [Fragment { Data = data Count = sizeOf<Frame>() }]
+        return sendParts((*client).FD, 6, parts, fd, live)
+    }
+}
+
+fn deliverSeat(
+    session *Session,
+    caps *void,
+    &frame Frame,
+    &held Held,
+    pass i32,
+    seat usize
+) void {
+    // SAFETY: the session lock protects the client while its seat is active.
+    unsafe {
+        const client = seatAt((*session).Seats, seat)
+        if isNull(client) || !awaitSeat(session, client, seat) return
+        if !sendCaps(client, caps) || !sendFrame(session, client, &frame, &held, pass) return
+        (*client).Outstanding += 1
+        const bit u64 = 1 << u64.From(seat)
+        held.Seats = held.Seats | bit
+    }
+}
+
+fn deliverSample(
+    session *Session,
+    caps *void,
+    &frame Frame,
+    &held Held,
+    pass i32
+) void {
+    var seat usize = 0
+    // SAFETY: the seat table is stable until a condition wait releases the session lock.
+    unsafe {
+        while seat < 64 && !(*session).Closing {
+            deliverSeat(session, caps, &frame, &held, pass, seat)
+            seat += 1
+        }
+    }
+}
+
+fn encodeSample(session *Session, buffer *void, caps *void) i32 {
+    // SAFETY: the caller locked the session and holds the sample's buffer and caps alive.
+    unsafe {
+        if (*session).Closing return -2
+        if (*session).Count == 0 return 0
+        var frame = Frame { Id = (*session).NextId }
+        (*session).NextId += 1
+        collectFrame(buffer, &frame)
+        var held = emptyHeld()
+        held.Id = frame.Id
+        var pass i32 = -1
+        const memory = frameMemory(buffer)
+        if !isNull(memory) && isFDMemory(memory) != 0 {
+            pass = memoryFD(memory)
+            frame.Slot = -1
+            if isDMAMemory(memory) != 0 { frame.Flags = 2 }
+            collectMemory(memory, &frame)
+            held.Buffer = bufferRef(buffer)
+        } else {
+            if !useSlot(session, buffer, &frame, &held) {
+                const closing = (*session).Closing
+                return -2 if closing else 0
+            }
+        }
+        deliverSample(session, caps, &frame, &held, pass)
+        if held.Seats == 0 || (*session).Closing || !remember(&(*session).Held, held) {
+            dropFrame(session, held)
+        }
+        const closing = (*session).Closing
+        return -2 if closing else 0
+    }
+}
+
+extern c fn OnSample(sink *void, session *Session) i32 as sinty_media_sample {
+    // SAFETY: GStreamer retains the session callback data while the pipeline is running.
+    unsafe {
+        const sample = pullSample(sink)
+        if isNull(sample) return 0
+        lockSession((*session).Sync)
+        const flow = encodeSample(session, sampleBuffer(sample), sampleCaps(sample))
+        unlockSession((*session).Sync)
+        unrefSample(sample)
+        return flow
+    }
+}
