@@ -91,13 +91,6 @@ fn phasePosition(time u64, shift u64, period u64) u64 {
     (wrapped - shift) % period
 }
 
-fn triangleWave(at f64, period f64, amp f64) f64 {
-    const slope = (4.0 * amp) / period
-    if at <= 0.25 * period return at * slope
-    if at <= 0.75 * period return -(at - period / 2.0) * slope
-    -(period - at) * slope
-}
-
 struct LfoState {
     Waveform i32
     Frequency f64
@@ -112,30 +105,230 @@ extern c fn beginSampleNative() extern c fn(*void, *void, u64) void
 extern c fn endSampleNative() extern c fn(*void) void as sinty_controller_sample_end
 extern c fn unlockController(lock *void) void as g_mutex_unlock
 
-fn lfoWave(
-    wave i32,
-    time u64,
-    shift u64,
-    period u64,
-    frequency f64,
-    amplitude f64,
-    offset f64,
-    sine extern c fn(f64) f64
-) f64 {
-    const phase = phasePosition(time, shift, period)
-    // SAFETY: the native conversion and sine operate on scalar values.
-    unsafe {
-        const at = clockFloat(phase)
-        const per = clockFloat(period)
-        const value = match Waveform.Kind(wave) {
-            Kind(0): sine(6.283185307179586 * (frequency / 1000000000.0) * at) *
-                amplitude
-            Kind(1): if phase >= period / 2 { amplitude } else { -amplitude }
-            Kind(2): -((at - per / 2.0) * ((2.0 * amplitude) / per))
-            Kind(3): (at - per / 2.0) * ((2.0 * amplitude) / per)
-            _: triangleWave(at, per, amplitude)
+fn phaseFloat(phase u64) f64 {
+    match u32.From(phase) {
+        Ok(low): f64.From(low)
+        Err(_): {
+            // SAFETY: the C conversion rounds timestamps like the caller.
+            unsafe { return timeAsFloat(phase) }
         }
-        return value + offset
+    }
+}
+
+struct LfoLoop {
+    object *void
+    lock *void
+    state *const LfoState
+    interval u64
+    count usize
+    begin extern c fn(*void, *void, u64) void
+    end extern c fn(*void) void
+}
+
+fn sameNonzero(left f64, right f64) bool {
+    left != 0.0 && left == right
+}
+
+fn sineSamples(loop LfoLoop, first u64, values *f64) void {
+    const sine = controllerSine()
+    const begin = loop.begin
+    const end = loop.end
+    const maximum u64 = 18446744073709551615
+    const room = maximum - loop.interval
+    var frequency = 0.0
+    var scale = 0.0
+    var fresh = false
+    var time = first
+    var i usize = 0
+    // SAFETY: the caller provides count sample slots and the live state.
+    unsafe {
+        while i < loop.count {
+            begin(loop.object, loop.lock, time)
+            const fields = *loop.state
+            if !fresh || !sameNonzero(fields.Frequency, frequency) {
+                frequency = fields.Frequency
+                scale = 6.283185307179586 * (frequency / 1000000000.0)
+                fresh = true
+            }
+            var phase u64 = 0
+            if time >= fields.Shift {
+                phase = (time - fields.Shift) % fields.Period
+            } else {
+                phase = phasePosition(time, fields.Shift, fields.Period)
+            }
+            const at = phaseFloat(phase)
+            *(values + i) = sine(scale * at) * fields.Amplitude + fields.Offset
+            end(loop.lock)
+            if time <= room {
+                time = time + loop.interval
+            } else {
+                time = time - room - 1
+            }
+            i += 1
+        }
+    }
+}
+
+fn squareSamples(loop LfoLoop, first u64, values *f64) void {
+    const begin = loop.begin
+    const end = loop.end
+    const maximum u64 = 18446744073709551615
+    const room = maximum - loop.interval
+    var period u64 = 0
+    var half u64 = 0
+    var time = first
+    var i usize = 0
+    // SAFETY: the caller provides count sample slots and the live state.
+    unsafe {
+        while i < loop.count {
+            begin(loop.object, loop.lock, time)
+            const fields = *loop.state
+            if i == 0 || fields.Period != period {
+                period = fields.Period
+                half = period / 2
+            }
+            var phase u64 = 0
+            if time >= fields.Shift {
+                phase = (time - fields.Shift) % period
+            } else {
+                phase = phasePosition(time, fields.Shift, period)
+            }
+            if phase >= half {
+                *(values + i) = fields.Amplitude + fields.Offset
+            } else {
+                *(values + i) = -fields.Amplitude + fields.Offset
+            }
+            end(loop.lock)
+            if time <= room {
+                time = time + loop.interval
+            } else {
+                time = time - room - 1
+            }
+            i += 1
+        }
+    }
+}
+
+struct SawShape {
+    period u64
+    amplitude f64
+    middle f64
+    slope f64
+}
+
+fn sawShapeOf(period u64, amplitude f64) SawShape {
+    const per = phaseFloat(period)
+    SawShape {
+        period = period
+        amplitude = amplitude
+        middle = per / 2.0
+        slope = (2.0 * amplitude) / per
+    }
+}
+
+fn sawSamples(loop LfoLoop, first u64, values *f64, reverse bool) void {
+    const begin = loop.begin
+    const end = loop.end
+    const maximum u64 = 18446744073709551615
+    const room = maximum - loop.interval
+    var shape = sawShapeOf(1, 0.0)
+    var time = first
+    var i usize = 0
+    // SAFETY: the caller provides count sample slots and the live state.
+    unsafe {
+        while i < loop.count {
+            begin(loop.object, loop.lock, time)
+            const fields = *loop.state
+            if i == 0 || fields.Period != shape.period ||
+                !sameNonzero(fields.Amplitude, shape.amplitude) {
+                shape = sawShapeOf(fields.Period, fields.Amplitude)
+            }
+            var phase u64 = 0
+            if time >= fields.Shift {
+                phase = (time - fields.Shift) % fields.Period
+            } else {
+                phase = phasePosition(time, fields.Shift, fields.Period)
+            }
+            const rise = (phaseFloat(phase) - shape.middle) * shape.slope
+            if reverse {
+                *(values + i) = rise + fields.Offset
+            } else {
+                *(values + i) = -rise + fields.Offset
+            }
+            end(loop.lock)
+            if time <= room {
+                time = time + loop.interval
+            } else {
+                time = time - room - 1
+            }
+            i += 1
+        }
+    }
+}
+
+struct TriangleShape {
+    period u64
+    amplitude f64
+    per f64
+    slope f64
+    quarter f64
+    third f64
+    middle f64
+}
+
+fn triangleShapeOf(period u64, amplitude f64) TriangleShape {
+    const per = phaseFloat(period)
+    TriangleShape {
+        period = period
+        amplitude = amplitude
+        per = per
+        slope = (4.0 * amplitude) / per
+        quarter = 0.25 * per
+        third = 0.75 * per
+        middle = per / 2.0
+    }
+}
+
+fn triangleSamples(loop LfoLoop, first u64, values *f64) void {
+    const begin = loop.begin
+    const end = loop.end
+    const maximum u64 = 18446744073709551615
+    const room = maximum - loop.interval
+    var shape = triangleShapeOf(1, 0.0)
+    var time = first
+    var i usize = 0
+    // SAFETY: the caller provides count sample slots and the live state.
+    unsafe {
+        while i < loop.count {
+            begin(loop.object, loop.lock, time)
+            const fields = *loop.state
+            if i == 0 || fields.Period != shape.period ||
+                !sameNonzero(fields.Amplitude, shape.amplitude) {
+                shape = triangleShapeOf(fields.Period, fields.Amplitude)
+            }
+            var phase u64 = 0
+            if time >= fields.Shift {
+                phase = (time - fields.Shift) % fields.Period
+            } else {
+                phase = phasePosition(time, fields.Shift, fields.Period)
+            }
+            const at = phaseFloat(phase)
+            var value = -(shape.per - at) * shape.slope
+            if at <= shape.third {
+                value = -(at - shape.middle) * shape.slope
+            }
+            if at <= shape.quarter {
+                value = at * shape.slope
+            }
+            *(values + i) = value + fields.Offset
+            end(loop.lock)
+            if time <= room {
+                time = time + loop.interval
+            } else {
+                time = time - room - 1
+            }
+            i += 1
+        }
     }
 }
 
@@ -160,23 +353,25 @@ extern c fn LfoArray(
     count u32,
     values *f64
 ) i32 as sinty_controller_lfo_array {
-    var time = first
-    var i usize = 0
     const n = usize.From(count)
-    // SAFETY: the caller provides count sample slots.
+    if n == 0 return 1
+    // SAFETY: the caller passes the live LFO state and count sample slots.
     unsafe {
-        if n == 0 return 1
-        const sine = controllerSine()
-        const begin = beginSampleNative()
-        const end = endSampleNative()
-        while i < n {
-            const output = values + i
-            begin(object, lock, time)
-            *output = lfoWave(wave, time, (*state).Shift, (*state).Period,
-                (*state).Frequency, (*state).Amplitude, (*state).Offset, sine)
-            end(lock)
-            time = wrapSum(time, interval)
-            i += 1
+        const loop = LfoLoop {
+            object = object
+            lock = lock
+            state = state
+            interval = interval
+            count = n
+            begin = beginSampleNative()
+            end = endSampleNative()
+        }
+        match Waveform.Kind(wave) {
+            Kind(0): sineSamples(loop, first, values)
+            Kind(1): squareSamples(loop, first, values)
+            Kind(2): sawSamples(loop, first, values, false)
+            Kind(3): sawSamples(loop, first, values, true)
+            _: triangleSamples(loop, first, values)
         }
     }
     1
