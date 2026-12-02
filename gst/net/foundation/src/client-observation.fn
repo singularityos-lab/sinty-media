@@ -1,0 +1,394 @@
+package sinty.net
+
+struct ClientTiming {
+    Clock *void
+    Lock *void
+    Corrupt *i32
+    LastRemote *u64
+    Limit *u64
+    MinInterval *u64
+    RemotePoll *u64
+    Rtts *u64
+    Missing *i32
+    Average *u64
+    Skipped *u32
+    Busses **void
+    Expiration *u64
+    Reverted extern c fn(*void) void
+}
+
+struct ClientCalibration {
+    Internal u64 = 0
+    External u64 = 0
+    Numerator u64 = 0
+    Denominator u64 = 0
+}
+
+struct ClientStats {
+    Synched i32 = 0
+    Rtt u64 = 0
+    Average u64 = 0
+    Local u64 = 0
+    Remote u64 = 0
+    Discontinuity i64 = 0
+    Minimum u64 = 0
+    Maximum u64 = 0
+    MinimumError i64 = 0
+    MaximumError i64 = 0
+    Sent u64 = 0
+    Received u64 = 0
+    Score f64 = 0.0
+    Timeout u64 = 0
+    Calibration ClientCalibration = ClientCalibration {}
+    Offset i64 = 0
+}
+
+struct ClientObservation {
+    Sent u64
+    RemoteReceive u64
+    RemoteSend u64
+    Received u64
+}
+
+extern c fn lockClient(lock *void) void as g_mutex_lock
+extern c fn unlockClient(lock *void) void as g_mutex_unlock
+extern c fn setClientSynced(clock *void, synced i32) i32 as gst_clock_set_synced
+extern c fn getClientCalibration(clock *void, &value ClientCalibration) void
+    as sinty_net_get_client_calibration
+extern c fn adjustClient(
+    clock *void,
+    time u64,
+    internal u64,
+    external u64,
+    numerator u64,
+    denominator u64
+) u64 as gst_clock_adjust_with_calibration
+extern c fn setClientCalibration(
+    clock *void,
+    internal u64,
+    external u64,
+    numerator u64,
+    denominator u64
+) void as gst_clock_set_calibration
+extern c fn addClientObservation(
+    clock *void,
+    local u64,
+    remote u64,
+    &stats ClientStats,
+    &value ClientCalibration
+) i32 as sinty_net_client_observation
+extern c fn publishClientStats(clock *void, busses *void, &stats ClientStats) void
+    as sinty_net_publish_client_stats
+extern c fn truncateClientTimeout(wait f64) u64 as sinty_net_truncate_client_timeout
+
+fn clientWrapDiff(left u64, right u64) u64 {
+    if left >= right return left - right
+    18446744073709551615 - right + left + 1
+}
+
+fn signedClientBits(value u64) i64 {
+    const direct = i64.From(value) else {
+        const maximum u64 = 18446744073709551615
+        const inverted = i64.From(maximum - value) else {
+            panic("client timestamp magnitude out of range")
+        }
+        return -inverted - 1
+    }
+    direct
+}
+
+fn unsignedClientBits(value i64) u64 {
+    const direct = u64.From(value) else {
+        const inverted = u64.From(-(value + 1)) else { panic("invalid client timestamp magnitude") }
+        return 18446744073709551615 - inverted
+    }
+    direct
+}
+
+fn clientTimeDiff(first u64, second u64) i64 {
+    signedClientBits(clientWrapDiff(second, first))
+}
+
+fn clientDoubled(value u64) u64 {
+    (value & 9223372036854775807) << 1
+}
+
+fn clientMeanRtt(average u64, latest u64) u64 {
+    if average == 18446744073709551615 return latest
+    if latest < average {
+        const four = (average & 4611686018427387903) << 2
+        return clientWrapSum(clientWrapDiff(four, average), latest) / 4
+    }
+    const sixteen = (average & 1152921504606846975) << 4
+    clientWrapSum(clientWrapDiff(sixteen, average), latest) / 16
+}
+
+fn clientMedian(rtts *const u64, &ordered [u64]) u64 {
+    // SAFETY: the two windows both contain nine samples.
+    unsafe {
+        var i usize = 0
+        while i < 9 {
+            const value = *(rtts + i)
+            var slot = i
+            while slot > 0 && value < ordered[slot - 1] {
+                ordered[slot] = ordered[slot - 1]
+                slot -= 1
+            }
+            ordered[slot] = value
+            i += 1
+        }
+    }
+    ordered[4]
+}
+
+fn clientRttWindow(timing *const ClientTiming, rtt u64) bool {
+    // SAFETY: the worker exclusively owns the nine RTT slots.
+    unsafe {
+        const state = *timing
+        var i usize = 1
+        while i < 9 {
+            const shifted = *(state.Rtts + i)
+            *(state.Rtts + (i - 1)) = shifted
+            i += 1
+        }
+        *(state.Rtts + 8) = rtt
+        const missing = *state.Missing
+        if missing != 0 {
+            *state.Missing = missing - 1
+            return true
+        }
+        var sorted [9]u64 = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+        return rtt <= clientDoubled(clientMedian(state.Rtts, &sorted))
+    }
+}
+
+fn acceptClientRtt(timing *const ClientTiming, rtt u64, limit u64) bool {
+    if limit > 0 && rtt > limit return false
+    if !clientRttWindow(timing, rtt) return false
+    // SAFETY: the rolling average is worker-owned.
+    unsafe {
+        const state = *timing
+        const average = clientMeanRtt(*state.Average, rtt)
+        *state.Average = average
+        return rtt <= clientDoubled(average)
+    }
+}
+
+fn clientTimeReverted(timing *const ClientTiming, remote u64) bool {
+    // SAFETY: the caller holds the lock for clock state.
+    unsafe {
+        const state = *timing
+        if *state.Corrupt != 0 return true
+        if *state.LastRemote <= remote return false
+        const reverted = state.Reverted
+        reverted(state.Clock)
+        *state.Corrupt = 1
+        return true
+    }
+}
+
+fn adjustClientTime(clock *void, timestamp u64, &calibration ClientCalibration) u64 {
+    // SAFETY: the calibration is borrowed from the same clock.
+    unsafe {
+        return adjustClient(clock, timestamp, calibration.Internal, calibration.External,
+            calibration.Numerator, calibration.Denominator)
+    }
+}
+
+fn clientWithinBounds(remote u64, low u64, high u64, maxDelta i64) bool {
+    clientTimeDiff(remote, low) < maxDelta && clientTimeDiff(high, remote) < maxDelta
+}
+
+fn clampClientFit(delta i64, external u64, maxDelta i64) u64 {
+    if delta > maxDelta {
+        const correction = delta - maxDelta
+        if correction > signedClientBits(external) return 0
+        const magnitude = u64.From(correction) else { panic("invalid correction") }
+        return clientWrapDiff(external, magnitude)
+    }
+    const offset = clientWrapDiff(0, unsignedClientBits(maxDelta + delta))
+    clientWrapSum(external, offset)
+}
+
+fn clientDeltaMagnitude(delta i64) u64 {
+    if delta >= 0 {
+        const direct = u64.From(delta) else { panic("invalid client delta") }
+        return direct
+    }
+    const inverted = u64.From(-(delta + 1)) else { panic("invalid client delta magnitude") }
+    inverted + 1
+}
+
+fn boundClientFit(&stats ClientStats, &fitted ClientCalibration, maxDelta i64) void {
+    const limit = u64.From(maxDelta) else { panic("invalid client fit bound") }
+    const delta = stats.Discontinuity
+    if stats.Synched == 0 || clientDeltaMagnitude(delta) <= limit return
+    const old = fitted.External
+    const reference = clampClientFit(delta, old, maxDelta)
+    fitted.External = reference
+    const correction = if delta > 0 { maxDelta - delta } else { -(maxDelta + delta) }
+    stats.Discontinuity = signedClientBits(clientWrapSum(unsignedClientBits(delta),
+        unsignedClientBits(correction)))
+}
+
+fn clientFitTimeout(clock *void, score f64) u64 {
+    const bounded = if score < 0.99999 { score } else { 0.99999 }
+    const wait = (0.001 / (1.0 - bounded)) * 1000000000.0
+    if wait >= 18446744073709551616.0 return 0
+    // SAFETY: the fit yields a positive finite delay within the native integer range.
+    unsafe {
+        const delay = truncateClientTimeout(wait)
+        const limit = clientClockTimeout(clock)
+        return if delay < limit { delay } else { limit }
+    }
+}
+
+fn acceptClientFit(timing *const ClientTiming, &stats ClientStats, &fitted ClientCalibration) void {
+    // SAFETY: the clock and its fit result remain live across the native update.
+    unsafe {
+        const state = *timing
+        const clock = state.Clock
+        setClientCalibration(clock, fitted.Internal, fitted.External,
+            fitted.Numerator, fitted.Denominator)
+        stats.Timeout = clientFitTimeout(clock, stats.Score)
+        *state.Skipped = 0
+        discard setClientSynced(clock, 1)
+    }
+}
+
+fn updateClientFit(
+    timing *const ClientTiming,
+    &stats ClientStats,
+    &fitted ClientCalibration,
+    maxDelta i64
+) void {
+    // SAFETY: observation runs on the sole writer thread.
+    unsafe {
+        const state = *timing
+        const clock = state.Clock
+        const low = adjustClientTime(clock, stats.Sent, &fitted)
+        const high = adjustClientTime(clock, stats.Received, &fitted)
+        const nowSynched = clientWithinBounds(stats.Remote, low, high, maxDelta)
+        if stats.Synched != 0 || nowSynched || *state.Skipped > 5 {
+            acceptClientFit(timing, &stats, &fitted)
+            stats.Calibration = ClientCalibration {
+                Internal = fitted.Internal External = fitted.External
+                Numerator = fitted.Numerator Denominator = fitted.Denominator
+            }
+        } else {
+            stats.Discontinuity = 0
+            *state.Skipped = *state.Skipped + 1
+        }
+    }
+}
+
+fn fitClient(timing *const ClientTiming, &stats ClientStats) void {
+    // SAFETY: GStreamer supplies the clock calibration and writes the candidate fit.
+    unsafe {
+        const clock = (*timing).Clock
+        var old = ClientCalibration {}
+        getClientCalibration(clock, &old)
+        stats.Calibration = old
+        var fitted = old
+        stats.Minimum = adjustClientTime(clock, stats.Sent, &old)
+        stats.Maximum = adjustClientTime(clock, stats.Received, &old)
+        const maxDelta = i64.From(stats.Average / 4) else { panic("invalid client fit bound") }
+        const synchronized = clientWithinBounds(stats.Remote, stats.Minimum, stats.Maximum,
+            maxDelta)
+        stats.Synched = if synchronized { 1 } else { 0 }
+        if addClientObservation(clock, stats.Local, stats.Remote, &stats, &fitted) != 0 {
+            const adjusted = adjustClientTime(clock, stats.Received, &fitted)
+            stats.Discontinuity = clientTimeDiff(stats.Maximum, adjusted)
+            boundClientFit(&stats, &fitted, maxDelta)
+            updateClientFit(timing, &stats, &fitted, maxDelta)
+        }
+    }
+}
+
+fn finishClientObservation(timing *const ClientTiming, &stats ClientStats, interval u64) void {
+    if stats.Rtt < interval {
+        const remaining = interval - stats.Rtt
+        if remaining > stats.Timeout { stats.Timeout = remaining }
+    }
+    const calibration = stats.Calibration
+    stats.Offset = clientTimeDiff(calibration.Internal, calibration.External)
+    stats.MinimumError = clientTimeDiff(stats.Remote, stats.Minimum)
+    stats.MaximumError = clientTimeDiff(stats.Remote, stats.Maximum)
+    // SAFETY: only the clock lock protects the borrowed bus list.
+    unsafe {
+        const state = *timing
+        lockClient(state.Lock)
+        const busses = *state.Busses
+        if !isNull(busses) { publishClientStats(state.Clock, busses, &stats) }
+        unlockClient(state.Lock)
+        *state.Expiration = clientWrapSum(clientTimestamp(), stats.Timeout)
+    }
+}
+
+fn clientInterval(minimum u64, requested u64) u64 {
+    if requested != 18446744073709551615 && requested > minimum return requested
+    minimum
+}
+
+fn measureClient(
+    timing *const ClientTiming,
+    &observation ClientObservation,
+    limit u64,
+    interval u64
+) void {
+    const forward = observation.Received >= observation.Sent &&
+        observation.RemoteSend >= observation.RemoteReceive
+    if !forward {
+        retryClientObservation(timing)
+        return
+    }
+    const rtt = clientWrapDiff(observation.Received - observation.Sent,
+        observation.RemoteSend - observation.RemoteReceive)
+    if !acceptClientRtt(timing, rtt, limit) {
+        retryClientObservation(timing)
+        return
+    }
+    // SAFETY: the worker owns the estimator and its deadline.
+    unsafe {
+        var stats = ClientStats {
+            Rtt = rtt Average = *(*timing).Average
+            Local = clientWrapSum(observation.Sent, observation.Received) / 2
+            Remote = clientWrapSum(observation.RemoteReceive, observation.RemoteSend) / 2
+            Sent = observation.Sent Received = observation.Received
+        }
+        fitClient(timing, &stats)
+        finishClientObservation(timing, &stats, interval)
+    }
+}
+
+fn retryClientObservation(timing *const ClientTiming) void {
+    // SAFETY: only the worker writes the scheduling deadline.
+    unsafe { *(*timing).Expiration = clientWrapSum(clientTimestamp(), 250000000) }
+}
+
+extern c fn ObserveClient(
+    timing *const ClientTiming,
+    sent u64,
+    remoteReceive u64,
+    remoteSend u64,
+    received u64
+) void as sinty_net_observe_client {
+    // SAFETY: the worker's typed projection is valid until it returns.
+    unsafe {
+        const state = *timing
+        lockClient(state.Lock)
+        const limit = *state.Limit
+        if clientTimeReverted(timing, remoteReceive) {
+            unlockClient(state.Lock)
+            discard setClientSynced(state.Clock, 0)
+            return
+        }
+        *state.LastRemote = remoteReceive
+        const interval = clientInterval(*state.MinInterval, *state.RemotePoll)
+        unlockClient(state.Lock)
+        var observation = ClientObservation {
+            Sent = sent RemoteReceive = remoteReceive RemoteSend = remoteSend Received = received
+        }
+        measureClient(timing, &observation, limit, interval)
+    }
+}

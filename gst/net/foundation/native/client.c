@@ -1,3 +1,4 @@
+#include <gst/gst.h>
 #include <gio/gio.h>
 
 typedef struct {
@@ -22,4 +23,76 @@ gint sinty_net_wait_client_socket(GSocket *socket, gint64 micros, GCancellable *
 gint sinty_net_client_dscp(const gint *dscp)
 {
 	return g_atomic_int_get(dscp);
+}
+
+typedef struct {
+	guint64 internal;
+	guint64 external;
+	guint64 numerator;
+	guint64 denominator;
+} ClientCalibration;
+
+typedef struct {
+	gboolean synchronised;
+	guint64 rtt;
+	guint64 average;
+	guint64 local;
+	guint64 remote;
+	gint64 discontinuity;
+	guint64 minimum;
+	guint64 maximum;
+	gint64 minimum_error;
+	gint64 maximum_error;
+	guint64 sent;
+	guint64 received;
+	double score;
+	guint64 timeout;
+	ClientCalibration calibration;
+	gint64 offset;
+} ClientStats;
+
+void sinty_net_get_client_calibration(GstClock *clock, ClientCalibration *value)
+{
+	gst_clock_get_calibration(clock, &value->internal, &value->external,
+				  &value->numerator, &value->denominator);
+}
+
+gboolean sinty_net_client_observation(GstClock *clock, guint64 local, guint64 remote,
+				      ClientStats *stats, ClientCalibration *value)
+{
+	return gst_clock_add_observation_unapplied(clock, local, remote, &stats->score, &value->internal,
+						    &value->external, &value->numerator,
+						    &value->denominator);
+}
+
+guint64 sinty_net_truncate_client_timeout(double timeout)
+{
+	return (guint64) timeout;
+}
+
+void sinty_net_publish_client_stats(GstObject *clock, GList *busses, const ClientStats *stats)
+{
+	const ClientCalibration *calibration = &stats->calibration;
+	GstStructure *structure = gst_structure_new("gst-netclock-statistics",
+		"synchronised", G_TYPE_BOOLEAN, stats->synchronised,
+		"rtt", G_TYPE_UINT64, stats->rtt, "rtt-average", G_TYPE_UINT64, stats->average,
+		"local", G_TYPE_UINT64, stats->local, "remote", G_TYPE_UINT64, stats->remote,
+		"discontinuity", G_TYPE_INT64, stats->discontinuity,
+		"remote-min-estimate", G_TYPE_UINT64, stats->minimum,
+		"remote-max-estimate", G_TYPE_UINT64, stats->maximum,
+		"remote-min-error", G_TYPE_INT64, stats->minimum_error,
+		"remote-max-error", G_TYPE_INT64, stats->maximum_error,
+		"request-send", G_TYPE_UINT64, stats->sent,
+		"request-receive", G_TYPE_UINT64, stats->received,
+		"r-squared", G_TYPE_DOUBLE, stats->score, "timeout", G_TYPE_UINT64, stats->timeout,
+		"internal-time", G_TYPE_UINT64, calibration->internal,
+		"external-time", G_TYPE_UINT64, calibration->external,
+		"rate-num", G_TYPE_UINT64, calibration->numerator,
+		"rate-den", G_TYPE_UINT64, calibration->denominator,
+		"rate", G_TYPE_DOUBLE, (double) calibration->numerator / (double) calibration->denominator,
+		"local-clock-offset", G_TYPE_INT64, stats->offset, NULL);
+	GstMessage *message = gst_message_new_element(clock, structure);
+	for (GList *bus = busses; bus; bus = bus->next)
+		gst_bus_post(bus->data, gst_message_ref(message));
+	gst_message_unref(message);
 }

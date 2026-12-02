@@ -14,7 +14,6 @@ const DEFAULT_ADDRESS = "127.0.0.1";
 const DEFAULT_PORT = 5637;
 const MIN_UPDATE = SECOND / 20;
 const WINDOW = 9;
-const MAX_SKIPPED = 5;
 
 const Internal = extern struct {
     clock: c.GstSystemClock,
@@ -90,10 +89,6 @@ fn unlock(p: anytype) void {
 
 fn clk(p: anytype) [*c]c.GstClock {
     return @ptrCast(@alignCast(p));
-}
-
-fn diff(a: u64, b: u64) i64 {
-    return @as(i64, @bitCast(b)) -% @as(i64, @bitCast(a));
 }
 
 fn warnInvalid(o: [*c]c.GObject, id: c.guint, spec: [*c]c.GParamSpec, line: c_int) void {
@@ -186,118 +181,27 @@ fn internalConstructed(o: [*c]c.GObject) callconv(.c) void {
     }
 }
 
-fn compareTime(a: c.gconstpointer, b: c.gconstpointer, _: c.gpointer) callconv(.c) c.gint {
-    const x: *const u64 = @ptrCast(@alignCast(a));
-    const y: *const u64 = @ptrCast(@alignCast(b));
-    return if (x.* < y.*) -1 else if (x.* > y.*) 1 else 0;
-}
+const ClientTiming = extern struct {
+    clock: *Internal,
+    lock: *c.GMutex,
+    corrupt: *c.gboolean,
+    last_remote: *u64,
+    limit: *u64,
+    min_interval: *u64,
+    remote_poll: *u64,
+    rtts: *u64,
+    missing: *c.gint,
+    average: *u64,
+    skipped: *c.guint,
+    busses: *[*c]c.GList,
+    expiration: *u64,
+    reverted: *const fn (*Internal) callconv(.c) void,
+};
 
-fn adjust(s: *Internal, t: u64, i: u64, e: u64, n: u64, d: u64) u64 {
-    return c.gst_clock_adjust_with_calibration(clk(s), t, i, e, n, d);
-}
+extern fn sinty_net_observe_client(*const ClientTiming, u64, u64, u64, u64) void;
 
-fn observe(s: *Internal, l1: u64, r1: u64, r2: u64, l2: u64) void {
-    var timeout: u64 = 0;
-    var r_squared: f64 = 0;
-    var discont: i64 = 0;
-    var min_guess: u64 = 0;
-    var before: u64 = 0;
-    lock(s);
-    const limit = s.roundtrip_limit;
-    if (s.last_remote_time > r1 or s.marked_corrupted != 0) {
-        if (s.marked_corrupted == 0) {
-            logErr(s, "gst_net_client_internal_clock_observe_times", 650, "Remote clock time reverted, mark clock invalid", .{});
-            s.marked_corrupted = 1;
-        }
-        unlock(s);
-        _ = c.gst_clock_set_synced(clk(s), 0);
-        return;
-    }
-    s.last_remote_time = r1;
-    const min_interval = if (s.last_remote_poll_interval != NONE and s.last_remote_poll_interval > s.minimum_update_interval) s.last_remote_poll_interval else s.minimum_update_interval;
-    unlock(s);
-    const bogus = struct {
-        fn f(x: *Internal) void {
-            x.timeout_expiration = c.gst_util_get_timestamp() +% SECOND / 4;
-        }
-    }.f;
-    if (l2 < l1 or r2 < r1) return bogus(s);
-    const rtt: u64 = @bitCast(diff(l1, l2) -% diff(r1, r2));
-    if (limit > 0 and rtt > limit) return bogus(s);
-    for (1..WINDOW) |i| s.last_rtts[i - 1] = s.last_rtts[i];
-    s.last_rtts[WINDOW - 1] = rtt;
-    if (s.last_rtts_missing != 0) {
-        s.last_rtts_missing -= 1;
-    } else {
-        var sorted = s.last_rtts;
-        c.g_sort_array(&sorted, WINDOW, @sizeOf(u64), compareTime, null);
-        if (rtt > 2 *% sorted[WINDOW / 2]) return bogus(s);
-    }
-    if (s.rtt_avg == NONE) {
-        s.rtt_avg = rtt;
-    } else if (rtt < s.rtt_avg) {
-        s.rtt_avg = (3 *% s.rtt_avg +% rtt) / 4;
-    } else s.rtt_avg = (15 *% s.rtt_avg +% rtt) / 16;
-    if (rtt > 2 *% s.rtt_avg) return bogus(s);
-    const local_avg = (l2 +% l1) / 2;
-    const remote_avg = (r2 +% r1) / 2;
-    var oi: u64 = 0;
-    var oe: u64 = 0;
-    var on: u64 = 0;
-    var od: u64 = 0;
-    c.gst_clock_get_calibration(clk(s), &oi, &oe, &on, &od);
-    var it = oi;
-    var et = oe;
-    var rn = on;
-    var rd = od;
-    min_guess = adjust(s, l1, it, et, rn, rd);
-    before = adjust(s, l2, it, et, rn, rd);
-    const maxd = s.rtt_avg / 4;
-    const md: i64 = @bitCast(maxd);
-    const synched = diff(remote_avg, min_guess) < md and diff(before, remote_avg) < md;
-    if (c.gst_clock_add_observation_unapplied(clk(s), local_avg, remote_avg, &r_squared, &it, &et, &rn, &rd) != 0) {
-        discont = diff(before, adjust(s, l2, it, et, rn, rd));
-        if (synched and @abs(discont) > maxd) {
-            var off: i64 = 0;
-            if (discont > 0) {
-                off = md -% discont;
-                if (-off > @as(i64, @bitCast(et))) {
-                    et = 0;
-                } else et = @bitCast(@as(i64, @bitCast(et)) +% off);
-            } else {
-                off = -(md +% discont);
-                et = @bitCast(@as(i64, @bitCast(et)) +% off);
-            }
-            discont +%= off;
-        }
-        const now_synched = diff(remote_avg, adjust(s, l1, it, et, rn, rd)) < md and diff(adjust(s, l2, it, et, rn, rd), remote_avg) < md;
-        if (synched or now_synched or s.skipped_updates > MAX_SKIPPED) {
-            c.gst_clock_set_calibration(clk(s), it, et, rn, rd);
-            const f = (1e-3 / (1 - @min(r_squared, 0.99999))) * 1e9;
-            timeout = if (f >= 18446744073709551616.0) 0 else @intFromFloat(f);
-            timeout = @min(timeout, c.gst_clock_get_timeout(clk(s)));
-            s.skipped_updates = 0;
-            _ = c.gst_clock_set_synced(clk(s), 1);
-        } else {
-            it = oi;
-            et = oe;
-            rn = on;
-            rd = od;
-            discont = 0;
-            s.skipped_updates += 1;
-        }
-    }
-    if (rtt < min_interval) timeout = @max(min_interval - rtt, timeout);
-    lock(s);
-    if (s.busses != null) {
-        const st = c.gst_structure_new("gst-netclock-statistics", "synchronised", c.G_TYPE_BOOLEAN, @as(c.gboolean, @intFromBool(synched)), "rtt", c.G_TYPE_UINT64, rtt, "rtt-average", c.G_TYPE_UINT64, s.rtt_avg, "local", c.G_TYPE_UINT64, local_avg, "remote", c.G_TYPE_UINT64, remote_avg, "discontinuity", c.G_TYPE_INT64, discont, "remote-min-estimate", c.G_TYPE_UINT64, min_guess, "remote-max-estimate", c.G_TYPE_UINT64, before, "remote-min-error", c.G_TYPE_INT64, diff(remote_avg, min_guess), "remote-max-error", c.G_TYPE_INT64, diff(remote_avg, before), "request-send", c.G_TYPE_UINT64, l1, "request-receive", c.G_TYPE_UINT64, l2, "r-squared", c.G_TYPE_DOUBLE, r_squared, "timeout", c.G_TYPE_UINT64, timeout, "internal-time", c.G_TYPE_UINT64, it, "external-time", c.G_TYPE_UINT64, et, "rate-num", c.G_TYPE_UINT64, rn, "rate-den", c.G_TYPE_UINT64, rd, "rate", c.G_TYPE_DOUBLE, @as(f64, @floatFromInt(rn)) / @as(f64, @floatFromInt(rd)), "local-clock-offset", c.G_TYPE_INT64, diff(it, et), @as(?*anyopaque, null));
-        const msg = c.gst_message_new_element(obj(s), st);
-        var l = s.busses;
-        while (l != null) : (l = l.*.next) _ = c.gst_bus_post(@ptrCast(@alignCast(l.*.data)), @ptrCast(c.gst_mini_object_ref(@ptrCast(msg))));
-        c.gst_mini_object_unref(@ptrCast(msg));
-    }
-    unlock(s);
-    s.timeout_expiration = c.gst_util_get_timestamp() +% timeout;
+fn revertedClock(s: *Internal) callconv(.c) void {
+    logErr(s, "gst_net_client_internal_clock_observe_times", 650, "Remote clock time reverted, mark clock invalid", .{});
 }
 
 const ClientWire = extern struct {
@@ -317,7 +221,23 @@ const ClientWire = extern struct {
 extern fn sinty_net_run_client_wire(*const ClientWire) void;
 
 fn wireObserve(s: *Internal, l1: u64, r1: u64, r2: u64, l2: u64) callconv(.c) void {
-    observe(s, l1, r1, r2, l2);
+    const timing: ClientTiming = .{
+        .clock = s,
+        .lock = &obj(s).lock,
+        .corrupt = &s.marked_corrupted,
+        .last_remote = &s.last_remote_time,
+        .limit = &s.roundtrip_limit,
+        .min_interval = &s.minimum_update_interval,
+        .remote_poll = &s.last_remote_poll_interval,
+        .rtts = &s.last_rtts[0],
+        .missing = &s.last_rtts_missing,
+        .average = &s.rtt_avg,
+        .skipped = &s.skipped_updates,
+        .busses = &s.busses,
+        .expiration = &s.timeout_expiration,
+        .reverted = revertedClock,
+    };
+    sinty_net_observe_client(&timing, l1, r1, r2, l2);
 }
 
 fn wireFatal(s: *Internal, err: [*c]c.GError) callconv(.c) void {
