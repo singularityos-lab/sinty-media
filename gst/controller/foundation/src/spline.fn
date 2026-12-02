@@ -1,0 +1,205 @@
+package sinty.controller
+
+extern c fn sequenceBegin(sequence *void) *void as g_sequence_get_begin_iter
+extern c fn sequenceNext(iterator *void) *void as g_sequence_iter_next
+extern c fn sequencePoint(iterator *void) *ControlPoint as g_sequence_get
+extern c fn allocateSpline(count usize, width usize) *f64 as g_malloc0_n
+extern c fn freeSpline(buffer *f64) void as g_free
+
+struct CubicSpline {
+    Below *f64
+    Diagonal *f64
+    Above *f64
+    Span *f64
+    Slope *f64
+    Curvature *f64
+}
+
+fn prepareCubic(sequence *void, count usize, spline CubicSpline) void {
+    // SAFETY: count matches the locked sequence and each workspace has count entries.
+    unsafe {
+        var it = sequenceBegin(sequence)
+        const first = sequencePoint(it)
+        var previousValue = (*first).Value
+        const base = (*first).Time
+        it = sequenceNext(it)
+        const second = sequencePoint(it)
+        var nextTime = (*second).Time
+        var nextValue = (*second).Value
+        *spline.Diagonal = 1.0
+        *spline.Span = timeDifference(nextTime, base)
+        var i usize = 1
+        while i + 1 < count {
+            const prior = previousValue
+            const time = nextTime
+            const value = nextValue
+            previousValue = value
+            it = sequenceNext(it)
+            const at = sequencePoint(it)
+            nextTime = (*at).Time
+            nextValue = (*at).Value
+            const span = timeDifference(nextTime, time)
+            const previousSpan = *(spline.Span + i - 1)
+            *(spline.Span + i) = span
+            *(spline.Below + i) = previousSpan
+            *(spline.Diagonal + i) = 2.0 * (previousSpan + span)
+            *(spline.Above + i) = span
+            *(spline.Slope + i) = (nextValue - value) / span - (value - prior) / previousSpan
+            i += 1
+        }
+        *(spline.Diagonal + count - 1) = 1.0
+    }
+}
+
+fn solveCubic(count usize, spline CubicSpline) void {
+    // SAFETY: all arrays contain count entries and the endpoints are initialized.
+    unsafe {
+        var i usize = 1
+        while i + 1 < count {
+            const a = *(spline.Below + i) / *(spline.Diagonal + i - 1)
+            const diagonal = *(spline.Diagonal + i) - a * *(spline.Above + i - 1)
+            const slope = *(spline.Slope + i) - a * *(spline.Slope + i - 1)
+            *(spline.Diagonal + i) = diagonal
+            *(spline.Slope + i) = slope
+            i += 1
+        }
+        i = count - 2
+        while i > 0 {
+            const term = *(spline.Above + i) * *(spline.Curvature + i + 1)
+            const z = (*(spline.Slope + i) - term) / *(spline.Diagonal + i)
+            *(spline.Curvature + i) = z
+            i -= 1
+        }
+    }
+}
+
+fn storeCubic(sequence *void, count usize, spline CubicSpline) void {
+    // SAFETY: the lock protects the points while their cache is updated.
+    unsafe {
+        var it = sequenceBegin(sequence)
+        var i usize = 0
+        while i < count {
+            const point = sequencePoint(it)
+            const span = *(spline.Span + i)
+            const curvature = *(spline.Curvature + i)
+            var record = *point
+            record.A = span
+            record.B = curvature
+            *point = record
+            it = sequenceNext(it)
+            i += 1
+        }
+    }
+}
+
+extern c fn CacheCubic(sequence *void, count usize) void as sinty_controller_cache_cubic {
+    if count < 3 return
+    // SAFETY: one allocation is split into six disjoint count-element workspaces.
+    unsafe {
+        const work = allocateSpline(count * 6, 8)
+        const spline = CubicSpline {
+            Below = work
+            Diagonal = work + count
+            Above = work + 2 * count
+            Span = work + 3 * count
+            Slope = work + 4 * count
+            Curvature = work + 5 * count
+        }
+        prepareCubic(sequence, count, spline)
+        solveCubic(count, spline)
+        storeCubic(sequence, count, spline)
+        freeSpline(work)
+    }
+}
+
+struct MonotonicSpline {
+    Span *f64
+    Gradient *f64
+    Tangent *f64
+}
+
+fn prepareMonotonic(sequence *void, count usize, spline MonotonicSpline) void {
+    // SAFETY: the locked sequence and arrays hold the stated number of entries.
+    unsafe {
+        var it = sequenceBegin(sequence)
+        const first = sequencePoint(it)
+        var time = (*first).Time
+        var value = (*first).Value
+        var i usize = 0
+        while i + 1 < count {
+            it = sequenceNext(it)
+            const next = sequencePoint(it)
+            const nextTime = (*next).Time
+            const nextValue = (*next).Value
+            const span = timeDifference(nextTime, time)
+            *(spline.Span + i) = span
+            *(spline.Gradient + i) = (nextValue - value) / span
+            time = nextTime
+            value = nextValue
+            i += 1
+        }
+    }
+}
+
+fn tangentMonotonic(before f64, after f64, span f64, nextSpan f64) f64 {
+    if before * after <= 0.0 return 0.0
+    const sum = span + nextSpan
+    3.0 * sum / ((sum + nextSpan) / before + (sum + span) / after)
+}
+
+fn solveMonotonic(count usize, spline MonotonicSpline) void {
+    // SAFETY: the last span and gradient slots are zero-filled sentinels.
+    unsafe {
+        *spline.Tangent = *spline.Gradient
+        var i usize = 1
+        while i + 1 < count {
+            const tangent = tangentMonotonic(*(spline.Gradient + i - 1), *(spline.Gradient + i),
+                *(spline.Span + i), *(spline.Span + i + 1))
+            *(spline.Tangent + i) = tangent
+            i += 1
+        }
+        *(spline.Tangent + count - 1) = *(spline.Gradient + count - 1)
+    }
+}
+
+fn storeMonotonic(sequence *void, count usize, spline MonotonicSpline) void {
+    // SAFETY: the lock protects the points while their cache is updated.
+    unsafe {
+        var it = sequenceBegin(sequence)
+        var i usize = 0
+        while i + 1 < count {
+            const point = sequencePoint(it)
+            const tangent = *(spline.Tangent + i)
+            const gradient = *(spline.Gradient + i)
+            const inv = 1.0 / *(spline.Span + i)
+            const common = tangent + *(spline.Tangent + i + 1) - gradient - gradient
+            var record = *point
+            record.A = tangent
+            record.B = (gradient - tangent - common) * inv
+            record.C = common * inv * inv
+            *point = record
+            it = sequenceNext(it)
+            i += 1
+        }
+    }
+}
+
+extern c fn CacheMonotonic(
+    sequence *void,
+    count usize
+) void as sinty_controller_cache_monotonic {
+    if count < 3 return
+    // SAFETY: one allocation is split into three disjoint count-element workspaces.
+    unsafe {
+        const work = allocateSpline(count * 3, 8)
+        const spline = MonotonicSpline {
+            Span = work
+            Gradient = work + count
+            Tangent = work + 2 * count
+        }
+        prepareMonotonic(sequence, count, spline)
+        solveMonotonic(count, spline)
+        storeMonotonic(sequence, count, spline)
+        freeSpline(work)
+    }
+}

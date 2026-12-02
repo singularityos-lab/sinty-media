@@ -1,0 +1,6 @@
+{
+	global:
+		gst_*;
+	local:
+		*;
+};

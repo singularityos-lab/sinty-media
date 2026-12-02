@@ -2,7 +2,6 @@ const std = @import("std");
 const c = @import("../c.zig").c;
 const gtype = @import("../gtype.zig");
 const check = @import("check.zig");
-const libm = @import("../libm.zig");
 
 comptime {
     @import("../abi.zig").check(@This());
@@ -33,9 +32,15 @@ const VALUE_ADDED = 1;
 const VALUE_REMOVED = 2;
 var signals: [3]c.guint = .{ 0, 0, 0 };
 
-fn toF(x: u64) f64 {
-    return @floatFromInt(x);
-}
+extern fn sinty_controller_linear(u64, f64, u64, f64, u64) f64;
+extern fn sinty_controller_cubic(*const Point, ?*const Point, u64) f64;
+extern fn sinty_controller_monotonic(*const Point, ?*const Point, u64) f64;
+extern fn sinty_controller_cache_cubic(?*c.GSequence, usize) void;
+extern fn sinty_controller_cache_monotonic(?*c.GSequence, usize) void;
+extern fn sinty_controller_lfo_sample(c.gint, *Lfo, *c.GMutex, *const LfoPriv, u64, [*c]f64) c.gboolean;
+extern fn sinty_controller_lfo_array(c.gint, *Lfo, *c.GMutex, *const LfoPriv, u64, u64, c.guint, [*c]f64) c.gboolean;
+extern fn sinty_controller_lfo_period(f64) u64;
+extern fn sinty_controller_trigger(*c.GSequenceIter, u64, i64, f64) f64;
 
 pub export fn gst_control_point_free(cp: [*c]Point) void {
     if (!check.that(cp != null, "gst_control_point_free", "cp")) return;
@@ -329,150 +334,26 @@ fn nearest2(s: *Timed, ts: u64, cp1: *?*Point, cp2: *?*Point, next: *u64) void {
 
 const Mode = enum { none, linear, cubic, mono };
 
-fn linear(t1: u64, v1: f64, t2: u64, v2: f64, ts: u64) f64 {
-    if (t2 == NONE) return v1;
-    const slope = (v2 - v1) / toF(t2 -% t1);
-    return v1 + toF(ts -% t1) * slope;
-}
-
-fn cubicCache(s: *Timed) void {
-    const n: usize = @intCast(s.nvalues);
-    const buf: [*]f64 = @ptrCast(@alignCast(c.g_malloc0(n * 6 * @sizeOf(f64))));
-    defer c.g_free(buf);
-    const o = buf[0..n];
-    const p = buf[n .. 2 * n];
-    const q = buf[2 * n .. 3 * n];
-    const h = buf[3 * n .. 4 * n];
-    const b = buf[4 * n .. 5 * n];
-    const z = buf[5 * n .. 6 * n];
-    var it = c.g_sequence_get_begin_iter(s.values);
-    var cp = point(it);
-    var x = cp.timestamp;
-    var y = cp.value;
-    p[0] = 1.0;
-    it = c.g_sequence_iter_next(it);
-    cp = point(it);
-    var xn = cp.timestamp;
-    var yn = cp.value;
-    h[0] = toF(xn -% x);
-    var i: usize = 1;
-    while (i + 1 < n) : (i += 1) {
-        const yp = y;
-        x = xn;
-        y = yn;
-        it = c.g_sequence_iter_next(it);
-        cp = point(it);
-        xn = cp.timestamp;
-        yn = cp.value;
-        h[i] = toF(xn -% x);
-        o[i] = h[i - 1];
-        p[i] = 2.0 * (h[i - 1] + h[i]);
-        q[i] = h[i];
-        b[i] = (yn - y) / h[i] - (y - yp) / h[i - 1];
-    }
-    p[n - 1] = 1.0;
-    i = 1;
-    while (i + 1 < n) : (i += 1) {
-        const a = o[i] / p[i - 1];
-        p[i] -= a * q[i - 1];
-        b[i] -= a * b[i - 1];
-    }
-    i = n - 2;
-    while (i > 0) : (i -= 1) z[i] = (b[i] - q[i] * z[i + 1]) / p[i];
-    it = c.g_sequence_get_begin_iter(s.values);
-    for (0..n) |k| {
-        cp = point(it);
-        cp.cache.cubic.h = h[k];
-        cp.cache.cubic.z = z[k];
-        it = c.g_sequence_iter_next(it);
-    }
-}
-
-fn monoCache(s: *Timed) void {
-    const n: usize = @intCast(s.nvalues);
-    const buf: [*]f64 = @ptrCast(@alignCast(c.g_malloc0(n * 4 * @sizeOf(f64))));
-    defer c.g_free(buf);
-    const dxs = buf[0..n];
-    const ms = buf[2 * n .. 3 * n];
-    const c1s = buf[3 * n .. 4 * n];
-    var it = c.g_sequence_get_begin_iter(s.values);
-    var cp = point(it);
-    var xn = cp.timestamp;
-    var yn = cp.value;
-    for (0..n - 1) |i| {
-        const x = xn;
-        const y = yn;
-        it = c.g_sequence_iter_next(it);
-        cp = point(it);
-        xn = cp.timestamp;
-        yn = cp.value;
-        const dx = toF(xn -% x);
-        const dy = yn - y;
-        dxs[i] = dx;
-        buf[n + i] = dy;
-        ms[i] = dy / dx;
-    }
-    c1s[0] = ms[0];
-    for (1..n) |i| {
-        const m = ms[i - 1];
-        const mn = ms[i];
-        if (m * mn <= 0) {
-            c1s[i] = 0.0;
-        } else {
-            const dx = dxs[i];
-            const dxn = dxs[i + 1];
-            const sum = dx + dxn;
-            c1s[i] = 3.0 * sum / ((sum + dxn) / m + (sum + dx) / mn);
-        }
-    }
-    c1s[n - 1] = ms[n - 1];
-    it = c.g_sequence_get_begin_iter(s.values);
-    for (0..n - 1) |i| {
-        cp = point(it);
-        const c1 = c1s[i];
-        const m = ms[i];
-        const inv = 1.0 / dxs[i];
-        const common = c1 + c1s[i + 1] - m - m;
-        cp.cache.cubic_monotonic.c1s = c1;
-        cp.cache.cubic_monotonic.c2s = (m - c1 - common) * inv;
-        cp.cache.cubic_monotonic.c3s = common * inv * inv;
-        it = c.g_sequence_iter_next(it);
-    }
-}
-
 fn cubic(s: *Timed, cp1: *Point, cp2: ?*Point, ts: u64) f64 {
     if (s.valid_cache == 0) {
-        cubicCache(s);
+        sinty_controller_cache_cubic(s.values, @intCast(s.nvalues));
         s.valid_cache = 1;
     }
-    const p2 = cp2 orelse return cp1.value;
-    const d1 = toF(ts -% cp1.timestamp);
-    const d2 = toF(p2.timestamp -% ts);
-    const h = cp1.cache.cubic.h;
-    var out = (p2.cache.cubic.z * d1 * d1 * d1 + cp1.cache.cubic.z * d2 * d2 * d2) / h;
-    out += (p2.value / h - h * p2.cache.cubic.z) * d1;
-    out += (cp1.value / h - h * cp1.cache.cubic.z) * d2;
-    return out;
+    return sinty_controller_cubic(cp1, cp2, ts);
 }
 
 fn mono(s: *Timed, cp1: *Point, cp2: ?*Point, ts: u64) f64 {
     if (s.valid_cache == 0) {
-        monoCache(s);
+        sinty_controller_cache_monotonic(s.values, @intCast(s.nvalues));
         s.valid_cache = 1;
     }
-    if (cp2 == null) return cp1.value;
-    const d = toF(ts -% cp1.timestamp);
-    const d2 = d * d;
-    var out = cp1.value + cp1.cache.cubic_monotonic.c1s * d;
-    out += cp1.cache.cubic_monotonic.c2s * d2;
-    out += cp1.cache.cubic_monotonic.c3s * d * d2;
-    return out;
+    return sinty_controller_monotonic(cp1, cp2, ts);
 }
 
 fn eval(comptime m: Mode, s: *Timed, cp1: *Point, cp2: ?*Point, ts: u64) f64 {
     return switch (m) {
         .none => cp1.value,
-        .linear => linear(cp1.timestamp, cp1.value, if (cp2) |p| p.timestamp else NONE, if (cp2) |p| p.value else 0.0, ts),
+        .linear => sinty_controller_linear(cp1.timestamp, cp1.value, if (cp2) |p| p.timestamp else NONE, if (cp2) |p| p.value else 0.0, ts),
         .cubic => cubic(s, cp1, cp2, ts),
         .mono => mono(s, cp1, cp2, ts),
     };
@@ -608,20 +489,8 @@ fn triggerPriv(s: anytype) *TriggerPriv {
     return @ptrCast(@alignCast(p + @as(usize, @bitCast(@as(isize, trigger_offset)))));
 }
 
-fn diff(a: u64, b: u64) i64 {
-    return @as(i64, @bitCast(b)) -% @as(i64, @bitCast(a));
-}
-
-fn trigger(s: *Timed, it0: *c.GSequenceIter, ts: u64) f64 {
-    const tol = triggerPriv(s).tolerance;
-    var cp = point(it0);
-    if (diff(cp.timestamp, ts) <= tol) return cp.value;
-    const it = c.g_sequence_iter_next(it0);
-    if (it != null and c.g_sequence_iter_is_end(it) == 0) {
-        cp = point(it);
-        if (diff(ts, cp.timestamp) <= tol) return cp.value;
-    }
-    return NAN;
+fn trigger(s: *Timed, it: *c.GSequenceIter, ts: u64) f64 {
+    return sinty_controller_trigger(it, ts, triggerPriv(s).tolerance, NAN);
 }
 
 fn triggerGet(cs: [*c]Source, ts: c.GstClockTime, value: [*c]c.gdouble) callconv(.c) c.gboolean {
@@ -721,6 +590,15 @@ const LfoPriv = extern struct {
     offset: f64,
 };
 
+comptime {
+    std.debug.assert(@offsetOf(LfoPriv, "frequency") == 8);
+    std.debug.assert(@offsetOf(LfoPriv, "period") == 16);
+    std.debug.assert(@offsetOf(LfoPriv, "timeshift") == 24);
+    std.debug.assert(@offsetOf(LfoPriv, "amplitude") == 32);
+    std.debug.assert(@offsetOf(LfoPriv, "offset") == 40);
+    std.debug.assert(@sizeOf(LfoPriv) == 48);
+}
+
 const Lfo = c.GstLFOControlSource;
 
 fn lfoPriv(s: anytype) *LfoPriv {
@@ -728,52 +606,18 @@ fn lfoPriv(s: anytype) *LfoPriv {
     return @ptrCast(@alignCast(p + @as(usize, @bitCast(@as(isize, lfo_offset)))));
 }
 
-fn pos(ts0: u64, shift: u64, period: u64) u64 {
-    var ts = ts0;
-    while (ts < shift) ts +%= period;
-    ts -%= shift;
-    return ts % period;
-}
-
 const Wave = enum { sine, square, saw, rsaw, triangle };
-
-fn wave(comptime w: Wave, p: *LfoPriv, ts: u64) f64 {
-    const amp = p.amplitude;
-    const x = pos(ts, p.timeshift, p.period);
-    const at = toF(x);
-    const per = toF(p.period);
-    const r: f64 = switch (w) {
-        .sine => libm.sin(2.0 * std.math.pi * (p.frequency / 1e9) * at) * amp,
-        .square => if (x >= p.period / 2) amp else -amp,
-        .saw => -((at - per / 2.0) * ((2.0 * amp) / per)),
-        .rsaw => (at - per / 2.0) * ((2.0 * amp) / per),
-        .triangle => if (at <= 0.25 * per) at * ((4.0 * amp) / per) else if (at <= 0.75 * per) -(at - per / 2.0) * ((4.0 * amp) / per) else -(per - at) * ((4.0 * amp) / per),
-    };
-    return r + p.offset;
-}
 
 fn Osc(comptime w: Wave) type {
     return struct {
         fn get(cs: [*c]Source, ts: c.GstClockTime, value: [*c]c.gdouble) callconv(.c) c.gboolean {
             const s: *Lfo = @ptrCast(@alignCast(cs));
-            _ = c.gst_object_sync_values(@ptrCast(s), ts);
-            c.g_mutex_lock(&s.lock);
-            value.* = wave(w, lfoPriv(s), ts);
-            c.g_mutex_unlock(&s.lock);
-            return 1;
+            return sinty_controller_lfo_sample(@intFromEnum(w), s, &s.lock, lfoPriv(s), ts, value);
         }
 
-        fn array(cs: [*c]Source, ts0: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.gdouble) callconv(.c) c.gboolean {
+        fn array(cs: [*c]Source, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.gdouble) callconv(.c) c.gboolean {
             const s: *Lfo = @ptrCast(@alignCast(cs));
-            var ts = ts0;
-            for (0..n) |i| {
-                _ = c.gst_object_sync_values(@ptrCast(s), ts);
-                c.g_mutex_lock(&s.lock);
-                values[i] = wave(w, lfoPriv(s), ts);
-                c.g_mutex_unlock(&s.lock);
-                ts +%= interval;
-            }
-            return 1;
+            return sinty_controller_lfo_array(@intFromEnum(w), s, &s.lock, lfoPriv(s), ts, interval, n, values);
         }
     };
 }
@@ -841,10 +685,11 @@ fn lfoSet(o: [*c]c.GObject, id: c.guint, v: [*c]const c.GValue, spec: [*c]c.GPar
         },
         2 => {
             const f = c.g_value_get_double(v);
-            if (!check.that(check.toU64(1e9 / f) != 0, "gst_lfo_control_source_set_property", "((GstClockTime) (GST_SECOND / frequency)) != 0")) return;
+            const period = sinty_controller_lfo_period(f);
+            if (!check.that(period != 0, "gst_lfo_control_source_set_property", "((GstClockTime) (GST_SECOND / frequency)) != 0")) return;
             c.g_mutex_lock(&s.lock);
             p.frequency = f;
-            p.period = check.toU64(1e9 / f);
+            p.period = period;
             c.g_mutex_unlock(&s.lock);
         },
         3 => {

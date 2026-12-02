@@ -155,6 +155,23 @@ pub fn build(b: *std.Build) void {
     riff_build.addFileInput(b.path("tools/foundation-ar.sh"));
     const riff_out = riff_build.addPrefixedOutputDirectoryArg("BUILD_DIR=", "riff");
 
+    const controller_path = "gst/controller/foundation";
+    const controller_build = b.addSystemCommand(&.{ "make", "-C", controller_path });
+    controller_build.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
+    controller_build.addArg(b.fmt("ZIG={s}", .{b.graph.zig_exe}));
+    if (target.query.isNativeTriple())
+        controller_build.addArg(b.fmt("CC={s} cc", .{b.graph.zig_exe}))
+    else
+        nativeTarget(b, controller_build, target);
+    const controller_inputs = [_][]const u8{
+        "Makefile", "foundation.package", "foundation.lock", "src/math.fn", "src/spline.fn",
+    };
+    for (controller_inputs) |file|
+        controller_build.addFileInput(b.path(b.pathJoin(&.{ controller_path, file })));
+    controller_build.addFileInput(b.path("tools/foundation-cc.sh"));
+    controller_build.addFileInput(b.path("tools/foundation-ar.sh"));
+    const controller_out = controller_build.addPrefixedOutputDirectoryArg("BUILD_DIR=", "controller");
+
     for (libs) |l| {
         const root = gstModule(b, l.root, target, optimize, l.system);
         if (l.root != null) root.addOptions("config", config);
@@ -173,6 +190,11 @@ pub fn build(b: *std.Build) void {
             root.addObjectFile(riff_out.path(b, "lib/libsinty_riff.a"));
             root.addCSourceFile(.{ .file = b.path(riff_path ++ "/native/read.c") });
             root.addCSourceFile(.{ .file = b.path(riff_path ++ "/native/caps.c") });
+        }
+        const controller = std.mem.eql(u8, l.name, "gstcontroller-1.0");
+        if (controller) {
+            root.addObjectFile(controller_out.path(b, "lib/libsinty_controller.a"));
+            root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/math.c") });
         }
         const lib = b.addLibrary(.{
             .name = l.name,
@@ -197,6 +219,11 @@ pub fn build(b: *std.Build) void {
             lib.setVersionScript(b.path(riff_path ++ "/native/exports.map"));
             b.step("riff", "build the GStreamer RIFF library").dependOn(&inst.step);
         }
+        if (controller) {
+            lib.lto = .thin;
+            lib.setVersionScript(b.path(controller_path ++ "/native/exports.map"));
+            b.step("controller", "build the GStreamer controller library").dependOn(&inst.step);
+        }
         if (l.root == null) continue;
         const tm = gstModule(b, l.root, target, optimize, l.system);
         tm.addOptions("config", config);
@@ -204,8 +231,12 @@ pub fn build(b: *std.Build) void {
             tm.addObjectFile(fft_out.path(b, "lib/libsinty_fft.a"));
             tm.addCSourceFile(.{ .file = b.path(fft_path ++ "/native/convert.c") });
         }
+        if (controller) {
+            tm.addObjectFile(controller_out.path(b, "lib/libsinty_controller.a"));
+            tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/math.c") });
+        }
         const t = b.addTest(.{ .root_module = tm, .use_llvm = true });
-        if (fft) t.lto = .thin;
+        if (fft or controller) t.lto = .thin;
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
 

@@ -1,0 +1,212 @@
+package sinty.controller
+
+extern c fn timeAsFloat(value u64) f64 as sinty_controller_time_as_float
+extern c fn controllerSine() extern c fn(f64) f64 as sinty_controller_sine
+
+fn wrapDifference(left u64, right u64) u64 {
+    if left >= right return left - right
+    18446744073709551615 - right + left + 1
+}
+
+fn wrapSum(left u64, right u64) u64 {
+    const maximum u64 = 18446744073709551615
+    const room = maximum - right
+    if left <= room return left + right
+    left - room - 1
+}
+
+fn clockFloat(value u64) f64 {
+    const low = u32.From(value) else {
+        // SAFETY: the C conversion rounds unsigned timestamps like the native caller.
+        unsafe { return timeAsFloat(value) }
+    }
+    f64.From(low)
+}
+
+fn timeDifference(left u64, right u64) f64 {
+    clockFloat(wrapDifference(left, right))
+}
+
+extern c fn LinearControl(left u64, first f64, right u64, second f64, time u64)
+    f64 as sinty_controller_linear {
+    if right == 18446744073709551615 return first
+    const slope = (second - first) / timeDifference(right, left)
+    first + timeDifference(time, left) * slope
+}
+
+struct ControlPoint {
+    Time u64
+    Value f64
+    A f64
+    B f64
+    C f64
+}
+
+extern c fn CubicControl(left *const ControlPoint, right *const ControlPoint, time u64)
+    f64 as sinty_controller_cubic {
+    // SAFETY: left always points to the selected point and right is optional.
+    unsafe {
+        if isNull(right) return (*left).Value
+        const first = timeDifference(time, (*left).Time)
+        const second = timeDifference((*right).Time, time)
+        const h = (*left).A
+        const a = (*left).B
+        const b = (*right).B
+        var value = (b * first * first * first + a * second * second * second) / h
+        value += ((*right).Value / h - h * b) * first
+        value += ((*left).Value / h - h * a) * second
+        return value
+    }
+}
+
+extern c fn MonotonicControl(left *const ControlPoint, right *const ControlPoint, time u64)
+    f64 as sinty_controller_monotonic {
+    // SAFETY: the caller holds the lock for both point records.
+    unsafe {
+        if isNull(right) return (*left).Value
+        const d = timeDifference(time, (*left).Time)
+        const squared = d * d
+        var value = (*left).Value + (*left).A * d
+        value += (*left).B * squared
+        value += (*left).C * d * squared
+        return value
+    }
+}
+
+enum Waveform {
+    Kind(i32)
+}
+
+fn phasePosition(time u64, shift u64, period u64) u64 {
+    if time >= shift return (time - shift) % period
+    const remainder = (shift - time) % period
+    if remainder == 0 return 0
+    const phase = period - remainder
+    const maximum u64 = 18446744073709551615
+    if phase <= maximum - shift return phase
+    var wrapped = wrapSum(shift, phase)
+    while wrapped < shift {
+        wrapped = wrapSum(wrapped, period)
+    }
+    (wrapped - shift) % period
+}
+
+fn triangleWave(at f64, period f64, amp f64) f64 {
+    const slope = (4.0 * amp) / period
+    if at <= 0.25 * period return at * slope
+    if at <= 0.75 * period return -(at - period / 2.0) * slope
+    -(period - at) * slope
+}
+
+struct LfoState {
+    Waveform i32
+    Frequency f64
+    Period u64
+    Shift u64
+    Amplitude f64
+    Offset f64
+}
+
+extern c fn beginControllerSample(object *void, lock *void, time u64) void
+    as sinty_controller_begin_sample
+extern c fn unlockController(lock *void) void as g_mutex_unlock
+
+fn lfoWave(
+    wave i32,
+    time u64,
+    shift u64,
+    period u64,
+    frequency f64,
+    amplitude f64,
+    offset f64,
+    sine extern c fn(f64) f64
+) f64 {
+    const phase = phasePosition(time, shift, period)
+    // SAFETY: the native conversion and sine operate on scalar values.
+    unsafe {
+        const at = clockFloat(phase)
+        const per = clockFloat(period)
+        const value = match Waveform.Kind(wave) {
+            Kind(0): sine(6.283185307179586 * (frequency / 1000000000.0) * at) *
+                amplitude
+            Kind(1): if phase >= period / 2 { amplitude } else { -amplitude }
+            Kind(2): -((at - per / 2.0) * ((2.0 * amplitude) / per))
+            Kind(3): (at - per / 2.0) * ((2.0 * amplitude) / per)
+            _: triangleWave(at, per, amplitude)
+        }
+        return value + offset
+    }
+}
+
+extern c fn LfoSample(
+    wave i32,
+    object *void,
+    lock *void,
+    state *const LfoState,
+    time u64,
+    value *f64
+) i32 as sinty_controller_lfo_sample {
+    LfoArray(wave, object, lock, state, time, 0, 1, value)
+}
+
+extern c fn LfoArray(
+    wave i32,
+    object *void,
+    lock *void,
+    state *const LfoState,
+    first u64,
+    interval u64,
+    count u32,
+    values *f64
+) i32 as sinty_controller_lfo_array {
+    var time = first
+    var i usize = 0
+    const n = usize.From(count)
+    // SAFETY: the caller provides count sample slots.
+    unsafe {
+        const sine = controllerSine()
+        while i < n {
+            const output = values + i
+            beginControllerSample(object, lock, time)
+            *output = lfoWave(wave, time, (*state).Shift, (*state).Period,
+                (*state).Frequency, (*state).Amplitude, (*state).Offset, sine)
+            unlockController(lock)
+            time = wrapSum(time, interval)
+            i += 1
+        }
+    }
+    1
+}
+
+extern c fn truncateTime(value f64) u64 as sinty_controller_truncate_time
+
+extern c fn LfoPeriod(frequency f64) u64 as sinty_controller_lfo_period {
+    const period = 1000000000.0 / frequency
+    if !(period >= 0.0 && period < 18446744073709551616.0) return 0
+    // SAFETY: period fits an unsigned 64-bit integer after truncation.
+    unsafe { return truncateTime(period) }
+}
+
+extern c fn sequenceEnd(iterator *void) i32 as g_sequence_iter_is_end
+
+fn signedTimeDelta(time u64, base u64) i64 {
+    const delta = wrapDifference(time, base)
+    const low = i64.From(delta & 9223372036854775807) else { panic("invalid timestamp") }
+    const sign u64 = 9223372036854775808
+    if delta < sign return low
+    low - 9223372036854775807 - 1
+}
+
+extern c fn TriggerControl(iterator *void, time u64, tolerance i64, missing f64)
+    f64 as sinty_controller_trigger {
+    // SAFETY: the source lock protects the selected point and its successor.
+    unsafe {
+        const first = sequencePoint(iterator)
+        if signedTimeDelta(time, (*first).Time) <= tolerance return (*first).Value
+        const next = sequenceNext(iterator)
+        if isNull(next) || sequenceEnd(next) != 0 return missing
+        const second = sequencePoint(next)
+        if signedTimeDelta((*second).Time, time) <= tolerance return (*second).Value
+        return missing
+    }
+}

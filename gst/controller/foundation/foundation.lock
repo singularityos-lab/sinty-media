@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root sinty.controller 0.1.0
+target linux
+native c sinty_controller - sha256:e3a1a2919e72982df67ae99ebfe93f719a8aaa2ef2acea613dcaf6f732731cbc
