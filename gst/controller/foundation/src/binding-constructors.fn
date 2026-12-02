@@ -1,0 +1,142 @@
+package sinty.controller
+
+struct BindingProperty {
+    Name *const u8
+    Type usize
+    Object *void
+    Text *const u8
+    Flag i32
+}
+
+extern c fn newBinding(typ usize, props *const BindingProperty, count u32)
+    *void as sinty_controller_new_binding
+extern c fn directBindingType() usize as gst_direct_control_binding_get_type
+extern c fn argbBindingType() usize as gst_argb_control_binding_get_type
+extern c fn proxyBindingType() usize as gst_proxy_control_binding_get_type
+extern c fn gstObjectType() usize as gst_object_get_type
+extern c fn gstSourceType() usize as gst_control_source_get_type
+extern c fn isObjectType(object *void, typ usize) i32 as g_type_check_instance_is_a
+extern c fn weakReferenceSlot(binding *void) *void as sinty_controller_proxy_reference
+extern c fn referenceNameSlot(binding *void) **u8 as sinty_controller_proxy_property
+extern c fn setWeakReference(reference *void, object *void) void as g_weak_ref_set
+extern c fn duplicateName(name *const u8) *u8 as g_strdup
+
+fn objectProperty(name *const u8, typ usize, object *void) BindingProperty {
+    // SAFETY: object properties leave the other native fields unpopulated.
+    unsafe {
+        return BindingProperty {
+            Name = name Type = typ Object = object Text = null<*const u8>() Flag = 0
+        }
+    }
+}
+
+fn stringProperty(name *const u8, value *const u8) BindingProperty {
+    // SAFETY: G_TYPE_STRING is the published GObject fundamental type.
+    unsafe {
+        return BindingProperty {
+            Name = name Type = 64 Object = null<*void>() Text = value Flag = 0
+        }
+    }
+}
+
+fn absoluteProperty() BindingProperty {
+    // SAFETY: G_TYPE_BOOLEAN is the published GObject fundamental type.
+    unsafe {
+        return BindingProperty {
+            Name = cString("absolute") Type = 20 Object = null<*void>()
+            Text = null<*const u8>() Flag = 1
+        }
+    }
+}
+
+fn constructBinding(typ usize, props [BindingProperty], count u32) *void {
+    // SAFETY: the native call consumes the property descriptors before returning.
+    unsafe { return newBinding(typ, props.pointer, count) }
+}
+
+fn directBinding(object *void, name *const u8, source *void, count u32) *void {
+    // SAFETY: the native call consumes the property descriptors before returning.
+    unsafe {
+        const props [4]BindingProperty = [
+            objectProperty(cString("object"), gstObjectType(), object),
+            stringProperty(cString("name"), name),
+            objectProperty(cString("control-source"), gstSourceType(), source),
+            absoluteProperty()
+        ]
+        return constructBinding(directBindingType(), props, count)
+    }
+}
+
+extern c fn NewDirectBinding(object *void, name *const u8, source *void)
+    *void as gst_direct_control_binding_new {
+    directBinding(object, name, source, 3)
+}
+
+extern c fn NewAbsoluteBinding(object *void, name *const u8, source *void)
+    *void as gst_direct_control_binding_new_absolute {
+    directBinding(object, name, source, 4)
+}
+
+extern c fn NewArgbBinding(
+    object *void,
+    name *const u8,
+    alpha *void,
+    red *void,
+    green *void,
+    blue *void
+) *void as gst_argb_control_binding_new {
+    // SAFETY: the native call consumes the property descriptors before returning.
+    unsafe {
+        const source = gstSourceType()
+        const props [6]BindingProperty = [
+            objectProperty(cString("object"), gstObjectType(), object),
+            stringProperty(cString("name"), name),
+            objectProperty(cString("control-source-a"), source, alpha),
+            objectProperty(cString("control-source-r"), source, red),
+            objectProperty(cString("control-source-g"), source, green),
+            objectProperty(cString("control-source-b"), source, blue)
+        ]
+        return constructBinding(argbBindingType(), props, 6)
+    }
+}
+
+fn proxyConstructorCheck(
+    object *void,
+    name *const u8,
+    reference *void,
+    prop *const u8
+) *const u8 {
+    // SAFETY: non-null objects are checked with the native GType function.
+    unsafe {
+        const typ = gstObjectType()
+        if isNull(object) || isObjectType(object, typ) == 0 return cString("GST_IS_OBJECT (object)")
+        if isNull(name) return cString("property_name != NULL")
+        if isNull(reference) || isObjectType(reference, typ) == 0 {
+            return cString("GST_IS_OBJECT (ref_object)")
+        }
+        if isNull(prop) return cString("ref_property_name != NULL")
+        return null<*const u8>()
+    }
+}
+
+extern c fn NewProxyBinding(object *void, name *const u8, reference *void, prop *const u8)
+    *void as gst_proxy_control_binding_new {
+    const condition = proxyConstructorCheck(object, name, reference, prop)
+    // SAFETY: the new binding starts with an initialized weak reference.
+    unsafe {
+        if !isNull(condition) {
+            warnPrecondition(cString("GStreamer-Controller"),
+                cString("gst_proxy_control_binding_new"), condition)
+            return null<*void>()
+        }
+        const props [2]BindingProperty = [
+            objectProperty(cString("object"), gstObjectType(), object),
+            stringProperty(cString("name"), name)
+        ]
+        const binding = constructBinding(proxyBindingType(), props, 2)
+        setWeakReference(weakReferenceSlot(binding), reference)
+        const slot = referenceNameSlot(binding)
+        *slot = duplicateName(prop)
+        return binding
+    }
+}

@@ -1,5 +1,6 @@
 #include <dlfcn.h>
 #include <gst/gst.h>
+#include <gst/controller/gstproxycontrolbinding.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -58,4 +59,49 @@ void sinty_controller_box_argb(GValue *value, guint color)
 void sinty_controller_write_argb(void *array, size_t i, guint color)
 {
 	memcpy((char *)array + i * sizeof(color), &color, sizeof(color));
+}
+
+typedef struct {
+	const char *name;
+	GType type;
+	GObject *object;
+	const char *text;
+	gboolean flag;
+} BindingProperty;
+
+GObject *sinty_controller_new_binding(GType type, const BindingProperty *props,
+				      guint count)
+{
+	const char *names[6];
+	GValue values[6] = { G_VALUE_INIT };
+
+	for (guint i = 0; i < count; i++) {
+		names[i] = props[i].name;
+		g_value_init(&values[i], props[i].type);
+		switch (G_TYPE_FUNDAMENTAL(props[i].type)) {
+		case G_TYPE_BOOLEAN:
+			g_value_set_boolean(&values[i], props[i].flag);
+			break;
+		case G_TYPE_STRING:
+			g_value_set_static_string(&values[i], props[i].text);
+			break;
+		default:
+			g_value_set_object(&values[i], props[i].object);
+			break;
+		}
+	}
+	GObject *binding = g_object_new_with_properties(type, count, names, values);
+	for (guint i = 0; i < count; i++)
+		g_value_unset(&values[i]);
+	return binding;
+}
+
+GWeakRef *sinty_controller_proxy_reference(GstProxyControlBinding *binding)
+{
+	return &binding->ref_object;
+}
+
+char **sinty_controller_proxy_property(GstProxyControlBinding *binding)
+{
+	return &binding->property_name;
 }

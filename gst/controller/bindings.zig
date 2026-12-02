@@ -299,13 +299,7 @@ pub export fn gst_direct_control_binding_get_type() c.GType {
     }.f);
 }
 
-pub export fn gst_direct_control_binding_new(object: [*c]c.GstObject, name: [*c]const u8, cs: [*c]Source) [*c]Binding {
-    return @ptrCast(@alignCast(c.g_object_new(gst_direct_control_binding_get_type(), "object", object, "name", name, "control-source", cs, @as(?*anyopaque, null))));
-}
 
-pub export fn gst_direct_control_binding_new_absolute(object: [*c]c.GstObject, name: [*c]const u8, cs: [*c]Source) [*c]Binding {
-    return @ptrCast(@alignCast(c.g_object_new(gst_direct_control_binding_get_type(), "object", object, "name", name, "control-source", cs, "absolute", @as(c.gboolean, 1), @as(?*anyopaque, null))));
-}
 
 fn argbConstructor(t: c.GType, n: c.guint, params: [*c]c.GObjectConstructParam) callconv(.c) [*c]c.GObject {
     const o = argb_parent.?.constructor.?(t, n, params);
@@ -450,9 +444,6 @@ pub export fn gst_argb_control_binding_get_type() c.GType {
     }.f);
 }
 
-pub export fn gst_argb_control_binding_new(object: [*c]c.GstObject, name: [*c]const u8, a: [*c]Source, r: [*c]Source, g: [*c]Source, b: [*c]Source) [*c]Binding {
-    return @ptrCast(@alignCast(c.g_object_new(gst_argb_control_binding_get_type(), "object", object, "name", name, "control-source-a", a, "control-source-r", r, "control-source-g", g, "control-source-b", b, @as(?*anyopaque, null))));
-}
 
 extern fn sinty_controller_proxy_sync(*c.GWeakRef, [*c]const u8, u64, u64) c.gboolean;
 extern fn sinty_controller_proxy_value(*c.GWeakRef, [*c]const u8, u64) [*c]c.GValue;
@@ -507,16 +498,4 @@ pub export fn gst_proxy_control_binding_get_type() c.GType {
             return gtype.object(c.gst_control_binding_get_type, "GstProxyControlBinding", c.GstProxyControlBindingClass, Proxy, proxyClassInit, proxyInit, 0);
         }
     }.f);
-}
-
-pub export fn gst_proxy_control_binding_new(object: [*c]c.GstObject, name: [*c]const u8, ref: [*c]c.GstObject, ref_name: [*c]const u8) [*c]Binding {
-    const F = "gst_proxy_control_binding_new";
-    if (!check.that(gtype.instanceOf(object, c.gst_object_get_type()), F, "GST_IS_OBJECT (object)")) return null;
-    if (!check.that(name != null, F, "property_name != NULL")) return null;
-    if (!check.that(gtype.instanceOf(ref, c.gst_object_get_type()), F, "GST_IS_OBJECT (ref_object)")) return null;
-    if (!check.that(ref_name != null, F, "ref_property_name != NULL")) return null;
-    const cb: *Proxy = @ptrCast(@alignCast(c.g_object_new(gst_proxy_control_binding_get_type(), "object", object, "name", name, @as(?*anyopaque, null))));
-    c.g_weak_ref_set(&cb.ref_object, ref);
-    cb.property_name = c.g_strdup(ref_name);
-    return @ptrCast(cb);
 }
