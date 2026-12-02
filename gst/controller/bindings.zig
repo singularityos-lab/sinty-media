@@ -1,6 +1,5 @@
 const std = @import("std");
 const c = @import("../c.zig").c;
-const gtype = @import("../gtype.zig");
 const check = @import("check.zig");
 
 comptime {
@@ -12,7 +11,6 @@ const Direct = c.GstDirectControlBinding;
 const Argb = c.GstARGBControlBinding;
 const Proxy = c.GstProxyControlBinding;
 const Source = c.GstControlSource;
-const NONE: u64 = std.math.maxInt(u64);
 
 var direct_parent: ?*c.GObjectClass = null;
 var argb_parent: ?*c.GObjectClass = null;
@@ -21,12 +19,33 @@ var proxy_parent: ?*c.GObjectClass = null;
 extern fn gst_direct_control_binding_get_type() c.GType;
 extern fn gst_argb_control_binding_get_type() c.GType;
 
-fn isDirect(p: anytype) bool {
-    return gtype.instanceOf(p, gst_direct_control_binding_get_type());
+const BindingCall = extern struct {
+    object: [*c]Binding,
+    caller: [*:0]const u8,
+    value_type: c.GType,
+    type_check: [*:0]const u8,
+};
+
+extern fn sinty_controller_validate_binding_sync(*const BindingCall) c.gboolean;
+extern fn sinty_controller_validate_binding_sample(*const BindingCall, u64) c.gboolean;
+extern fn sinty_controller_validate_binding_array(*const BindingCall, u64, u64, c.gpointer) c.gboolean;
+
+fn directCall(binding: [*c]Binding, caller: [*:0]const u8) BindingCall {
+    return .{
+        .object = binding,
+        .caller = caller,
+        .value_type = gst_direct_control_binding_get_type(),
+        .type_check = "GST_IS_DIRECT_CONTROL_BINDING (self)",
+    };
 }
 
-fn isArgb(p: anytype) bool {
-    return gtype.instanceOf(p, gst_argb_control_binding_get_type());
+fn argbCall(binding: [*c]Binding, caller: [*:0]const u8) BindingCall {
+    return .{
+        .object = binding,
+        .caller = caller,
+        .value_type = gst_argb_control_binding_get_type(),
+        .type_check = "GST_IS_ARGB_CONTROL_BINDING (self)",
+    };
 }
 
 fn bind(p: anytype) *Binding {
@@ -234,7 +253,7 @@ const DirectState = extern struct {
     write: *const fn ([*c]Direct, f64, c.gpointer) callconv(.c) void,
 };
 
-extern fn sinty_controller_direct_sync(*const DirectSyncState, [*c]c.GstObject, u64, u64) c.gboolean;
+extern fn sinty_controller_direct_sync([*c]Binding, [*c]c.GstObject, u64, u64) callconv(.c) c.gboolean;
 extern fn sinty_controller_direct_value(*const DirectState, u64) [*c]c.GValue;
 extern fn sinty_controller_direct_array(*const DirectState, u64, u64, c.guint, c.gpointer) c.gboolean;
 extern fn sinty_controller_direct_values(*const DirectState, u64, u64, c.guint, [*c]c.GValue) c.gboolean;
@@ -260,43 +279,26 @@ fn directState(self: *Direct) DirectState {
     };
 }
 
-fn directSync(b: [*c]Binding, object: [*c]c.GstObject, ts: c.GstClockTime, last: c.GstClockTime) callconv(.c) c.gboolean {
-    const self: *Direct = @ptrCast(@alignCast(b));
-    if (!check.that(isDirect(b), "gst_direct_control_binding_sync_values", "GST_IS_DIRECT_CONTROL_BINDING (self)")) return 0;
-    if (!check.that(b.*.pspec != null, "gst_direct_control_binding_sync_values", "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
-    const state = directSyncState(self, bind(self));
-    return sinty_controller_direct_sync(&state, object, ts, last);
-}
-
 fn directValue(b: [*c]Binding, ts: c.GstClockTime) callconv(.c) [*c]c.GValue {
+    const call = directCall(b, "gst_direct_control_binding_get_value");
+    if (sinty_controller_validate_binding_sample(&call, ts) == 0) return null;
     const self: *Direct = @ptrCast(@alignCast(b));
-    if (!check.that(isDirect(b), "gst_direct_control_binding_get_value", "GST_IS_DIRECT_CONTROL_BINDING (self)")) return null;
-    if (!check.that(ts != NONE, "gst_direct_control_binding_get_value", "GST_CLOCK_TIME_IS_VALID (timestamp)")) return null;
-    if (!check.that(b.*.pspec != null, "gst_direct_control_binding_get_value", "GST_CONTROL_BINDING_PSPEC (self)")) return null;
     const state = directState(self);
     return sinty_controller_direct_value(&state, ts);
 }
 
 fn directArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, out: c.gpointer) callconv(.c) c.gboolean {
+    const call = directCall(b, "gst_direct_control_binding_get_value_array");
+    if (sinty_controller_validate_binding_array(&call, ts, interval, out) == 0) return 0;
     const self: *Direct = @ptrCast(@alignCast(b));
-    const F = "gst_direct_control_binding_get_value_array";
-    if (!check.that(isDirect(b), F, "GST_IS_DIRECT_CONTROL_BINDING (self)")) return 0;
-    if (!check.that(ts != NONE, F, "GST_CLOCK_TIME_IS_VALID (timestamp)")) return 0;
-    if (!check.that(interval != NONE, F, "GST_CLOCK_TIME_IS_VALID (interval)")) return 0;
-    if (!check.that(out != null, F, "values")) return 0;
-    if (!check.that(b.*.pspec != null, F, "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
     const state = directState(self);
     return sinty_controller_direct_array(&state, ts, interval, n, out);
 }
 
 fn directGArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.GValue) callconv(.c) c.gboolean {
+    const call = directCall(b, "gst_direct_control_binding_get_g_value_array");
+    if (sinty_controller_validate_binding_array(&call, ts, interval, @ptrCast(values)) == 0) return 0;
     const self: *Direct = @ptrCast(@alignCast(b));
-    const F = "gst_direct_control_binding_get_g_value_array";
-    if (!check.that(isDirect(b), F, "GST_IS_DIRECT_CONTROL_BINDING (self)")) return 0;
-    if (!check.that(ts != NONE, F, "GST_CLOCK_TIME_IS_VALID (timestamp)")) return 0;
-    if (!check.that(interval != NONE, F, "GST_CLOCK_TIME_IS_VALID (interval)")) return 0;
-    if (!check.that(values != null, F, "values")) return 0;
-    if (!check.that(b.*.pspec != null, F, "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
     const state = directState(self);
     return sinty_controller_direct_values(&state, ts, interval, n, values);
 }
@@ -318,7 +320,7 @@ pub export fn sinty_controller_direct_class_init(k: c.gpointer, _: c.gpointer) c
     gc.dispose = directDispose;
     gc.finalize = directFinalize;
     const bc: *c.GstControlBindingClass = @ptrCast(@alignCast(k));
-    bc.sync_values = directSync;
+    bc.sync_values = sinty_controller_direct_sync;
     bc.get_value = directValue;
     bc.get_value_array = directArray;
     bc.get_g_value_array = directGArray;
@@ -402,42 +404,33 @@ fn argbState(self: *Argb) ArgbState {
 }
 
 fn argbSync(b: [*c]Binding, object: [*c]c.GstObject, ts: c.GstClockTime, last: c.GstClockTime) callconv(.c) c.gboolean {
+    const call = argbCall(b, "gst_argb_control_binding_sync_values");
+    if (sinty_controller_validate_binding_sync(&call) == 0) return 0;
     const self: *Argb = @ptrCast(@alignCast(b));
-    if (!check.that(isArgb(b), "gst_argb_control_binding_sync_values", "GST_IS_ARGB_CONTROL_BINDING (self)")) return 0;
-    if (!check.that(b.*.pspec != null, "gst_argb_control_binding_sync_values", "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
     const state = argbState(self);
     return sinty_controller_argb_sync(&state, object, ts, last);
 }
 
 fn argbValue(b: [*c]Binding, ts: c.GstClockTime) callconv(.c) [*c]c.GValue {
+    const call = argbCall(b, "gst_argb_control_binding_get_value");
+    if (sinty_controller_validate_binding_sample(&call, ts) == 0) return null;
     const self: *Argb = @ptrCast(@alignCast(b));
-    if (!check.that(isArgb(b), "gst_argb_control_binding_get_value", "GST_IS_ARGB_CONTROL_BINDING (self)")) return null;
-    if (!check.that(ts != NONE, "gst_argb_control_binding_get_value", "GST_CLOCK_TIME_IS_VALID (timestamp)")) return null;
-    if (!check.that(b.*.pspec != null, "gst_argb_control_binding_get_value", "GST_CONTROL_BINDING_PSPEC (self)")) return null;
     const state = argbState(self);
     return sinty_controller_argb_value(&state, ts);
 }
 
 fn argbArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, out: c.gpointer) callconv(.c) c.gboolean {
+    const call = argbCall(b, "gst_argb_control_binding_get_value_array");
+    if (sinty_controller_validate_binding_array(&call, ts, interval, out) == 0) return 0;
     const self: *Argb = @ptrCast(@alignCast(b));
-    const F = "gst_argb_control_binding_get_value_array";
-    if (!check.that(isArgb(b), F, "GST_IS_ARGB_CONTROL_BINDING (self)")) return 0;
-    if (!check.that(ts != NONE, F, "GST_CLOCK_TIME_IS_VALID (timestamp)")) return 0;
-    if (!check.that(interval != NONE, F, "GST_CLOCK_TIME_IS_VALID (interval)")) return 0;
-    if (!check.that(out != null, F, "values")) return 0;
-    if (!check.that(b.*.pspec != null, F, "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
     const state = argbState(self);
     return sinty_controller_argb_array(&state, ts, interval, n, out, 0);
 }
 
 fn argbGArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.GValue) callconv(.c) c.gboolean {
+    const call = argbCall(b, "gst_argb_control_binding_get_g_value_array");
+    if (sinty_controller_validate_binding_array(&call, ts, interval, @ptrCast(values)) == 0) return 0;
     const self: *Argb = @ptrCast(@alignCast(b));
-    const F = "gst_argb_control_binding_get_g_value_array";
-    if (!check.that(isArgb(b), F, "GST_IS_ARGB_CONTROL_BINDING (self)")) return 0;
-    if (!check.that(ts != NONE, F, "GST_CLOCK_TIME_IS_VALID (timestamp)")) return 0;
-    if (!check.that(interval != NONE, F, "GST_CLOCK_TIME_IS_VALID (interval)")) return 0;
-    if (!check.that(values != null, F, "values")) return 0;
-    if (!check.that(b.*.pspec != null, F, "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
     const state = argbState(self);
     return sinty_controller_argb_array(&state, ts, interval, n, @ptrCast(values), 1);
 }

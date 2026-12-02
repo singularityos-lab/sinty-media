@@ -30,12 +30,34 @@ extern c fn indexValue(values *void, i usize) *void as sinty_controller_index_va
 extern c fn setBindingProperty(object *void, name *const u8, value *void) void
     as g_object_set_property
 
-extern c fn SyncDirectBinding(binding *const DirectSyncState, object *void, time u64, old u64)
+extern c fn readDirectSync(binding *void, &state DirectSyncState)
+    i32 as sinty_controller_read_direct_sync
+
+extern c fn unusedDirectBox(binding *void, sample f64, value *void) void
+    as sinty_controller_unused_direct_box {
+    discard binding
+    discard sample
+    discard value
+}
+
+extern c fn SyncDirectBinding(binding *void, object *void, time u64, old u64)
     i32 as sinty_controller_direct_sync {
     // SAFETY: the owner keeps the binding, callback, and current value live.
     unsafe {
+        const caller = cString("gst_direct_control_binding_sync_values")
+        if isNull(binding) || isObjectType(binding, directBindingType()) == 0 {
+            bindingWarning(caller, cString("GST_IS_DIRECT_CONTROL_BINDING (self)"))
+            return 0
+        }
+        var state = DirectSyncState {
+            Self = binding Source = null<*void>() Property = null<*const u8>()
+            Current = null<*void>() Last = null<*f64>() Box = unusedDirectBox
+        }
+        if readDirectSync(binding, &state) == 0 {
+            bindingWarning(caller, cString("GST_CONTROL_BINDING_PSPEC (self)"))
+            return 0
+        }
         var sample = Sample {}
-        const state = *binding
         const result = controlSample(state.Source, time, &sample)
         const previous = state.Last
         if result != 0 && (time < old || sample.Value != *previous) {

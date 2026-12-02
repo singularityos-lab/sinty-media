@@ -1,0 +1,86 @@
+package sinty.controller
+
+struct BindingCall {
+    Object *void
+    Caller *const u8
+    Type usize
+    TypeCheck *const u8
+}
+
+extern c fn hasBindingSpec(binding *void) i32 as sinty_controller_has_binding_spec
+
+fn bindingWarning(caller *const u8, expression *const u8) void {
+    // SAFETY: GStreamer diagnostics use process-lifetime C strings.
+    unsafe { warnPrecondition(cString("GStreamer-Controller"), caller, expression) }
+}
+
+extern c fn ValidateBindingSync(call *const BindingCall)
+    i32 as sinty_controller_validate_binding_sync {
+    // SAFETY: a present object is a GType instance supplied by the caller.
+    unsafe {
+        const fields = *call
+        if isNull(fields.Object) || isObjectType(fields.Object, fields.Type) == 0 {
+            bindingWarning(fields.Caller, fields.TypeCheck)
+            return 0
+        }
+        if hasBindingSpec(fields.Object) == 0 {
+            bindingWarning(fields.Caller, cString("GST_CONTROL_BINDING_PSPEC (self)"))
+            return 0
+        }
+        return 1
+    }
+}
+
+extern c fn ValidateBindingSample(call *const BindingCall, time u64)
+    i32 as sinty_controller_validate_binding_sample {
+    // SAFETY: a present object is a GType instance supplied by the caller.
+    unsafe {
+        const fields = *call
+        if isNull(fields.Object) || isObjectType(fields.Object, fields.Type) == 0 {
+            bindingWarning(fields.Caller, fields.TypeCheck)
+            return 0
+        }
+        if time == 18446744073709551615 {
+            bindingWarning(fields.Caller, cString("GST_CLOCK_TIME_IS_VALID (timestamp)"))
+            return 0
+        }
+        if hasBindingSpec(fields.Object) == 0 {
+            bindingWarning(fields.Caller, cString("GST_CONTROL_BINDING_PSPEC (self)"))
+            return 0
+        }
+        return 1
+    }
+}
+
+extern c fn ValidateBindingArray(
+    call *const BindingCall,
+    time u64,
+    interval u64,
+    values *void
+) i32 as sinty_controller_validate_binding_array {
+    // SAFETY: a present object is a GType instance supplied by the caller.
+    unsafe {
+        const fields = *call
+        if isNull(fields.Object) || isObjectType(fields.Object, fields.Type) == 0 {
+            bindingWarning(fields.Caller, fields.TypeCheck)
+            return 0
+        }
+        if time == 18446744073709551615 {
+            bindingWarning(fields.Caller, cString("GST_CLOCK_TIME_IS_VALID (timestamp)"))
+            return 0
+        }
+        if interval == 18446744073709551615 {
+            bindingWarning(fields.Caller, cString("GST_CLOCK_TIME_IS_VALID (interval)"))
+            return 0
+        }
+        if isNull(values) {
+            bindingWarning(fields.Caller, cString("values"))
+            return 0
+        }
+        if hasBindingSpec(fields.Object) == 0 {
+            bindingWarning(fields.Caller, cString("GST_CONTROL_BINDING_PSPEC (self)"))
+            return 0
+        }
+        return 1
+    }
+}

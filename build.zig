@@ -165,7 +165,7 @@ pub fn build(b: *std.Build) void {
         nativeTarget(b, controller_build, target);
     const controller_inputs = [_][]const u8{
         "Makefile", "foundation.package", "foundation.lock",
-        "src/argb.fn", "src/binding-constructors.fn", "src/binding-properties.fn",
+        "src/argb.fn", "src/binding-api.fn", "src/binding-constructors.fn", "src/binding-properties.fn",
         "src/binding-types.fn", "src/binding-values.fn",
         "src/boxed-point.fn", "src/configure.fn", "src/constructors.fn",
         "src/conversion.fn", "src/direct.fn", "src/enums.fn", "src/lfo-properties.fn", "src/math.fn",
