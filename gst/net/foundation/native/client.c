@@ -118,3 +118,95 @@ GThread *sinty_net_launch_client(const char *name, GThreadFunc worker, gpointer 
 {
 	return g_thread_try_new(name, worker, clock, &failure->value);
 }
+
+typedef struct {
+	GstClock *clock;
+	GList *members;
+	GstClockID removal;
+} ClientCache;
+
+static GList *client_caches;
+static GMutex client_cache_mutex;
+
+GList **sinty_net_client_caches(void)
+{
+	return &client_caches;
+}
+
+GMutex *sinty_net_client_cache_mutex(void)
+{
+	return &client_cache_mutex;
+}
+
+GMutex *sinty_net_client_object_mutex(GstObject *object)
+{
+	return GST_OBJECT_GET_LOCK(object);
+}
+
+ClientCache *sinty_net_new_client_cache(void)
+{
+	return g_new0(ClientCache, 1);
+}
+
+void sinty_net_free_client_cache(ClientCache *cache)
+{
+	g_free(cache);
+}
+
+ClientCache *sinty_net_client_cache_entry(const GList *node)
+{
+	return node->data;
+}
+
+gpointer sinty_net_client_list_data(const GList *node)
+{
+	return node->data;
+}
+
+GList *sinty_net_client_list_next(const GList *node)
+{
+	return node->next;
+}
+
+GList *sinty_net_prepend_client_cache(GList *list, ClientCache *cache)
+{
+	return g_list_prepend(list, cache);
+}
+
+GList *sinty_net_remove_client_cache(GList *list, ClientCache *cache)
+{
+	return g_list_remove(list, cache);
+}
+
+void sinty_net_expire_client_cache(GstClockID id);
+
+static gboolean client_cache_elapsed(GstClock *clock, GstClockTime time,
+				     GstClockID id, gpointer data)
+{
+	(void) clock;
+	(void) time;
+	(void) data;
+	sinty_net_expire_client_cache(id);
+	return TRUE;
+}
+
+GstClockReturn sinty_net_schedule_client_cache(GstClockID id)
+{
+	return gst_clock_id_wait_async(id, client_cache_elapsed, NULL, NULL);
+}
+
+static void client_sync_changed(GstClock *clock, gboolean synced, GstClock *client)
+{
+	(void) clock;
+	gst_clock_set_synced(client, synced);
+}
+
+gulong sinty_net_connect_client_sync(GstClock *clock, GstClock *client)
+{
+	return g_signal_connect(clock, "synced", G_CALLBACK(client_sync_changed), client);
+}
+
+void sinty_net_mark_cached_clock(GstClock *clock)
+{
+	GST_OBJECT_FLAG_SET(clock, GST_OBJECT_FLAG_MAY_BE_LEAKED);
+}

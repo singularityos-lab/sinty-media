@@ -1,0 +1,326 @@
+package sinty.net
+
+struct ClientCache {
+    Clock *void
+    Members *void
+    Removal *void
+}
+
+struct CacheClock {
+    Address *const u8
+    Port i32
+    Corrupt i32
+}
+
+struct CacheSettings {
+    Limit u64 = 0
+    Interval u64 = 0
+    Dscp i32 = -1
+    Busses *void
+}
+
+struct CacheClient {
+    Address *const u8
+    Port i32
+    Ntp i32
+    Internal **void
+    SyncedId *usize
+}
+
+extern c fn clientCaches() **void as sinty_net_client_caches
+extern c fn clientCacheMutex() *void as sinty_net_client_cache_mutex
+extern c fn clientObjectMutex(object *void) *void as sinty_net_client_object_mutex
+extern c fn newClientCache() *ClientCache as sinty_net_new_client_cache
+extern c fn freeClientCache(cache *ClientCache) void as sinty_net_free_client_cache
+extern c fn clientCacheEntry(node *void) *ClientCache as sinty_net_client_cache_entry
+extern c fn clientListData(node *void) *void as sinty_net_client_list_data
+extern c fn clientListNext(node *void) *void as sinty_net_client_list_next
+extern c fn prependClientCache(list *void, cache *ClientCache) *void
+    as sinty_net_prepend_client_cache
+extern c fn removeClientCache(list *void, cache *ClientCache) *void
+    as sinty_net_remove_client_cache
+extern c fn prependClientMember(list *void, item *void) *void as g_list_prepend
+extern c fn removeClientMember(list *void, item *void) *void as g_list_remove
+extern c fn freeClientMembers(list *void) void as g_list_free
+extern c fn clientRef(object *void) *void as gst_object_ref
+extern c fn clientSystemClock() *void as gst_system_clock_obtain
+extern c fn clientClockSynced(clock *void) i32 as gst_clock_is_synced
+extern c fn clientClockId(clock *void, at u64) *void as gst_clock_new_single_shot_id
+extern c fn scheduleClientCache(id *void) i32 as sinty_net_schedule_client_cache
+extern c fn unscheduleClientCache(id *void) void as gst_clock_id_unschedule
+extern c fn releaseClientCacheId(id *void) void as gst_clock_id_unref
+extern c fn connectClientSync(clock *void, client *void) usize as sinty_net_connect_client_sync
+extern c fn disconnectClientSync(clock *void, handler usize) void
+    as g_signal_handler_disconnect
+extern c fn markCachedClock(clock *void) void as sinty_net_mark_cached_clock
+extern c fn allocateInternalClock(address *const u8, port i32, ntp i32) *void
+    as sinty_net_allocate_internal_clock
+extern c fn readCacheClock(clock *void, &value CacheClock) void as sinty_net_read_cache_clock
+extern c fn readCacheMember(client *void, &settings CacheSettings) void
+    as sinty_net_read_cache_member
+extern c fn applyCacheSettings(clock *void, &settings CacheSettings) void
+    as sinty_net_apply_cache_settings
+extern c fn clearCacheBusses(clock *void) void as sinty_net_clear_cache_busses
+
+fn mergeCacheSettings(&result CacheSettings, &member CacheSettings) void {
+    if result.Limit == 0 || member.Limit > result.Limit { result.Limit = member.Limit }
+    if result.Interval == 0 || member.Interval < result.Interval {
+        result.Interval = member.Interval
+    }
+    if member.Dscp > result.Dscp { result.Dscp = member.Dscp }
+    // SAFETY: Busses in a member is a retained bus that transfers to this list.
+    unsafe {
+        if !isNull(member.Busses) {
+            result.Busses = prependClientMember(result.Busses, member.Busses)
+        }
+    }
+}
+
+fn updateClientCache(cache *const ClientCache) void {
+    // SAFETY: the caller holds the cache mutex while borrowing every member.
+    unsafe {
+        const entry = *cache
+        var result = CacheSettings { Busses = null<*void>() }
+        var node = entry.Members
+        while !isNull(node) {
+            var member = CacheSettings { Busses = null<*void>() }
+            readCacheMember(clientListData(node), &member)
+            mergeCacheSettings(&result, &member)
+            node = clientListNext(node)
+        }
+        applyCacheSettings(entry.Clock, &result)
+    }
+}
+
+fn cacheMatches(clock *void, config *const CacheClient) bool {
+    // SAFETY: the internal cache key is borrowed under the object's lock.
+    unsafe {
+        const requested = *config
+        const mutex = clientObjectMutex(clock)
+        lockClient(mutex)
+        var actual = CacheClock { Address = null<*const u8>() Port = 0 Corrupt = 0 }
+        readCacheClock(clock, &actual)
+        const matches = actual.Corrupt == 0 && actual.Port == requested.Port &&
+            compareText(actual.Address, requested.Address) == 0
+        unlockClient(mutex)
+        return matches
+    }
+}
+
+fn cancelClientRemoval(cache *ClientCache) void {
+    // SAFETY: all changes to the scheduled ID are protected by the cache mutex.
+    unsafe {
+        const removal = (*cache).Removal
+        if isNull(removal) return
+        (*cache).Removal = null<*void>()
+        unscheduleClientCache(removal)
+        releaseClientCacheId(removal)
+    }
+}
+
+fn findClientEndpoint(config *const CacheClient) *ClientCache {
+    // SAFETY: the caller holds the cache mutex.
+    unsafe {
+        const entries = clientCaches()
+        var node = *entries
+        while !isNull(node) {
+            const cache = clientCacheEntry(node)
+            if cacheMatches((*cache).Clock, config) {
+                cancelClientRemoval(cache)
+                return cache
+            }
+            node = clientListNext(node)
+        }
+        const requested = *config
+        const clock = allocateInternalClock(requested.Address, requested.Port, requested.Ntp)
+        if !cacheMatches(clock, config) {
+            releaseGstObject(clock)
+            return null<*ClientCache>()
+        }
+        const cache = newClientCache()
+        (*cache).Clock = clock
+        *entries = prependClientCache(*entries, cache)
+        markCachedClock(clock)
+        return cache
+    }
+}
+
+fn attachClientMember(owner *void, cache *ClientCache, config *const CacheClient) void {
+    // SAFETY: the new cache member owns a reference independent of the cache entry.
+    unsafe {
+        const requested = *config
+        const entry = *cache
+        const members = prependClientMember(entry.Members, owner)
+        (*cache).Members = members
+        const clock = entry.Clock
+        const mutex = clientObjectMutex(clock)
+        lockClient(mutex)
+        if clientClockSynced(clock) != 0 { discard setClientSynced(owner, 1) }
+        *requested.SyncedId = connectClientSync(clock, owner)
+        unlockClient(mutex)
+        *requested.Internal = clientRef(clock)
+    }
+}
+
+extern c fn AttachClientCache(owner *void, config *const CacheClient)
+    void as sinty_net_attach_client_cache {
+    // SAFETY: this is called during construction of the owner.
+    unsafe {
+        const mutex = clientCacheMutex()
+        lockClient(mutex)
+        const cache = findClientEndpoint(config)
+        if !isNull(cache) { attachClientMember(owner, cache, config) }
+        unlockClient(mutex)
+        if isNull(cache) { discard setClientSynced(owner, 0) }
+    }
+}
+
+fn clientCacheDelay(clock *void) u64 {
+    // SAFETY: the corruption flag is read under the internal clock's lock.
+    unsafe {
+        const mutex = clientObjectMutex(clock)
+        lockClient(mutex)
+        var current = CacheClock { Address = null<*const u8>() Port = 0 Corrupt = 0 }
+        readCacheClock(clock, &current)
+        unlockClient(mutex)
+        return if current.Corrupt != 0 { 0 } else { 60000000000 }
+    }
+}
+
+fn scheduleClientRemoval(cache *ClientCache) bool {
+    // SAFETY: both ID publication and callback lookup use the cache mutex.
+    unsafe {
+        const clock = (*cache).Clock
+        const system = clientSystemClock()
+        const at = clientWrapSum(readClock(system), clientCacheDelay(clock))
+        const id = clientClockId(system, at)
+        (*cache).Removal = id
+        const status = scheduleClientCache(id)
+        releaseGstObject(system)
+        return status == 0
+    }
+}
+
+fn destroyClientCache(cache *ClientCache) void {
+    // SAFETY: detached entries are exclusively owned by this call.
+    unsafe {
+        const entry = *cache
+        cancelClientRemoval(cache)
+        freeClientMembers(entry.Members)
+        clearCacheBusses(entry.Clock)
+        releaseGstObject(entry.Clock)
+        freeClientCache(cache)
+    }
+}
+
+fn findCacheClock(clock *void) *ClientCache {
+    // SAFETY: the caller holds the cache mutex.
+    unsafe {
+        var node = *clientCaches()
+        while !isNull(node) {
+            const cache = clientCacheEntry(node)
+            if (*cache).Clock == clock return cache
+            node = clientListNext(node)
+        }
+        return null<*ClientCache>()
+    }
+}
+
+fn removeClientFromEntry(owner *void, clock *void) *ClientCache {
+    // SAFETY: the caller holds the cache mutex.
+    unsafe {
+        const cache = findCacheClock(clock)
+        if isNull(cache) return null<*ClientCache>()
+        const remaining = removeClientMember((*cache).Members, owner)
+        (*cache).Members = remaining
+        if !isNull(remaining) {
+            updateClientCache(cache)
+            return null<*ClientCache>()
+        }
+        if scheduleClientRemoval(cache) return null<*ClientCache>()
+        const entries = clientCaches()
+        *entries = removeClientCache(*entries, cache)
+        return cache
+    }
+}
+
+extern c fn DetachClientCache(owner *void, config *const CacheClient)
+    void as sinty_net_detach_client_cache {
+    // SAFETY: finalization owns this member and its clock reference.
+    unsafe {
+        const requested = *config
+        const clock = *requested.Internal
+        if isNull(clock) return
+        const handler = *requested.SyncedId
+        if handler != 0 { disconnectClientSync(clock, handler) }
+        *requested.SyncedId = 0
+        const mutex = clientCacheMutex()
+        lockClient(mutex)
+        const removed = removeClientFromEntry(owner, clock)
+        unlockClient(mutex)
+        if !isNull(removed) { destroyClientCache(removed) }
+        *requested.Internal = null<*void>()
+        releaseGstObject(clock)
+    }
+}
+
+extern c fn RefreshClientCache(clock *void) void as sinty_net_refresh_client_cache {
+    // SAFETY: only the cache mutex protects its list of shared clocks.
+    unsafe {
+        if isNull(clock) return
+        const mutex = clientCacheMutex()
+        lockClient(mutex)
+        const cache = findCacheClock(clock)
+        if !isNull(cache) { updateClientCache(cache) }
+        unlockClient(mutex)
+    }
+}
+
+fn reclaimClientCache(id *void) *ClientCache {
+    // SAFETY: the caller holds the cache mutex, and the callback owns a live ID.
+    unsafe {
+        const entries = clientCaches()
+        var node = *entries
+        while !isNull(node) {
+            const cache = clientCacheEntry(node)
+            if (*cache).Removal == id && isNull((*cache).Members) {
+                (*cache).Removal = null<*void>()
+                *entries = removeClientCache(*entries, cache)
+                releaseClientCacheId(id)
+                return cache
+            }
+            node = clientListNext(node)
+        }
+        return null<*ClientCache>()
+    }
+}
+
+extern c fn ExpireClientCache(id *void) void as sinty_net_expire_client_cache {
+    // SAFETY: expiry callbacks identify a current entry by ID, never by stale cache data.
+    unsafe {
+        const mutex = clientCacheMutex()
+        lockClient(mutex)
+        const expired = reclaimClientCache(id)
+        unlockClient(mutex)
+        if !isNull(expired) { destroyClientCache(expired) }
+    }
+}
+
+extern c fn DeinitializeClientCaches() void as gst_net_client_clock_deinit {
+    // SAFETY: after detaching the whole registry, callbacks cannot find its old entries.
+    unsafe {
+        const mutex = clientCacheMutex()
+        lockClient(mutex)
+        const entries = clientCaches()
+        const list = *entries
+        *entries = null<*void>()
+        unlockClient(mutex)
+        var node = list
+        while !isNull(node) {
+            const cache = clientCacheEntry(node)
+            destroyClientCache(cache)
+            node = clientListNext(node)
+        }
+        freeClientMembers(list)
+    }
+}

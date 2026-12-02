@@ -59,12 +59,6 @@ const Priv = extern struct {
     synced_id: c.gulong,
 };
 
-const Cache = struct {
-    clock: [*c]c.GstClock,
-    clocks: [*c]c.GList,
-    remove_id: c.GstClockID,
-};
-
 var internal_once: gtype.Once = .{};
 var client_once: gtype.Once = .{};
 var ntp_once: gtype.Once = .{};
@@ -72,8 +66,6 @@ var internal_parent: ?*c.GObjectClass = null;
 var client_parent: ?*c.GObjectClass = null;
 var client_offset: c.gint = 0;
 var cat: ?*c.GstDebugCategory = null;
-var clocks_lock: gtype.Lock = .{};
-var clocks: [*c]c.GList = null;
 
 fn obj(p: anytype) *c.GstObject {
     return @ptrCast(@alignCast(p));
@@ -330,10 +322,6 @@ fn priv(s: anytype) *Priv {
     return @ptrCast(@alignCast(p + @as(usize, @bitCast(@as(isize, client_offset)))));
 }
 
-fn internalOf(p: anytype) *Internal {
-    return @ptrCast(@alignCast(p));
-}
-
 fn clientInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     const s: *Client = @ptrCast(@alignCast(inst));
     s.priv = @ptrCast(priv(s));
@@ -350,69 +338,86 @@ fn clientInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     c.gst_object_unref(sys);
 }
 
-fn updateCache(cache: *Cache) void {
-    var limit: u64 = 0;
-    var interval: u64 = 0;
-    var dscp: c.gint = -1;
-    var busses: [*c]c.GList = null;
-    const ic = internalOf(cache.clock);
-    lock(cache.clock);
-    c.g_list_free_full(ic.busses, c.gst_object_unref);
-    var l = cache.clocks;
-    while (l != null) : (l = l.*.next) {
-        const p = priv(l.*.data);
-        if (p.bus != null) busses = c.g_list_prepend(busses, c.gst_object_ref(p.bus));
-        limit = if (limit == 0) p.roundtrip_limit else @max(limit, p.roundtrip_limit);
-        interval = if (interval == 0) p.minimum_update_interval else @min(interval, p.minimum_update_interval);
-        dscp = @max(dscp, p.qos_dscp);
-    }
-    ic.busses = busses;
-    ic.roundtrip_limit = limit;
-    ic.minimum_update_interval = interval;
-    @atomicStore(c.gint, &ic.qos_dscp, dscp, .seq_cst);
-    unlock(cache.clock);
+const CacheClock = extern struct {
+    address: [*c]const u8,
+    port: c.gint,
+    corrupt: c.gboolean,
+};
+
+const CacheSettings = extern struct {
+    limit: u64,
+    interval: u64,
+    dscp: c.gint,
+    busses: c.gpointer,
+};
+
+const CacheClient = extern struct {
+    address: [*c]const u8,
+    port: c.gint,
+    ntp: c.gboolean,
+    internal: *[*c]c.GstClock,
+    synced_id: *c.gulong,
+};
+
+extern fn sinty_net_attach_client_cache(*Client, *const CacheClient) void;
+extern fn sinty_net_detach_client_cache(*Client, *const CacheClient) void;
+extern fn sinty_net_refresh_client_cache([*c]c.GstClock) void;
+
+fn cacheClient(p: *Priv) CacheClient {
+    return .{
+        .address = p.address,
+        .port = p.port,
+        .ntp = p.is_ntp,
+        .internal = &p.internal_clock,
+        .synced_id = &p.synced_id,
+    };
 }
 
-fn removeCache(_: [*c]c.GstClock, _: c.GstClockTime, _: c.GstClockID, data: c.gpointer) callconv(.c) c.gboolean {
-    const cache: *Cache = @ptrCast(@alignCast(data));
-    clocks_lock.lock();
-    if (cache.clocks == null) {
-        c.gst_clock_id_unref(cache.remove_id);
-        c.gst_object_unref(cache.clock);
-        clocks = c.g_list_remove(clocks, cache);
-        std.heap.c_allocator.destroy(cache);
-    }
-    clocks_lock.unlock();
-    return 1;
+export fn sinty_net_read_cache_clock(clock: *Internal, result: *CacheClock) void {
+    result.* = .{ .address = clock.address, .port = clock.port, .corrupt = clock.marked_corrupted };
+}
+
+export fn sinty_net_read_cache_member(client: *Client, result: *CacheSettings) void {
+    const p = priv(client);
+    lock(client);
+    defer unlock(client);
+    result.* = .{
+        .limit = p.roundtrip_limit,
+        .interval = p.minimum_update_interval,
+        .dscp = p.qos_dscp,
+        .busses = if (p.bus != null) c.gst_object_ref(p.bus) else null,
+    };
+}
+
+export fn sinty_net_apply_cache_settings(clock: *Internal, settings: *const CacheSettings) void {
+    lock(clock);
+    const previous = clock.busses;
+    clock.busses = @ptrCast(@alignCast(settings.busses));
+    clock.roundtrip_limit = settings.limit;
+    clock.minimum_update_interval = settings.interval;
+    @atomicStore(c.gint, &clock.qos_dscp, settings.dscp, .seq_cst);
+    unlock(clock);
+    c.g_list_free_full(previous, c.gst_object_unref);
+}
+
+export fn sinty_net_clear_cache_busses(clock: *Internal) void {
+    lock(clock);
+    const previous = clock.busses;
+    clock.busses = null;
+    unlock(clock);
+    c.g_list_free_full(previous, c.gst_object_unref);
+}
+
+export fn sinty_net_allocate_internal_clock(address: [*c]const u8, port: c.gint, ntp: c.gboolean) c.gpointer {
+    const clock = c.g_object_new(internalType(), "address", address, "port", port, "is-ntp", ntp, @as(?*anyopaque, null));
+    return c.gst_object_ref_sink(clock);
 }
 
 fn clientFinalize(o: [*c]c.GObject) callconv(.c) void {
     const s: *Client = @ptrCast(@alignCast(o));
     const p = priv(s);
-    if (p.internal_clock != null) {
-        if (p.synced_id != 0) c.g_signal_handler_disconnect(p.internal_clock, p.synced_id);
-        p.synced_id = 0;
-        clocks_lock.lock();
-        var l = clocks;
-        while (l != null) : (l = l.*.next) {
-            const cache: *Cache = @ptrCast(@alignCast(l.*.data));
-            if (cache.clock == p.internal_clock) {
-                cache.clocks = c.g_list_remove(cache.clocks, s);
-                if (cache.clocks != null) {
-                    updateCache(cache);
-                } else {
-                    const sys = c.gst_system_clock_obtain();
-                    var t = c.gst_clock_get_time(sys);
-                    if (internalOf(cache.clock).marked_corrupted == 0) t +%= 60 * SECOND;
-                    cache.remove_id = c.gst_clock_new_single_shot_id(sys, t);
-                    _ = c.gst_clock_id_wait_async(cache.remove_id, removeCache, cache, null);
-                    c.gst_object_unref(sys);
-                }
-                break;
-            }
-        }
-        clocks_lock.unlock();
-    }
+    const member = cacheClient(p);
+    sinty_net_detach_client_cache(s, &member);
     c.g_free(p.address);
     p.address = null;
     if (p.bus != null) c.gst_object_unref(p.bus);
@@ -470,15 +475,7 @@ fn clientSet(o: [*c]c.GObject, id: c.guint, v: [*c]const c.GValue, spec: [*c]c.G
         },
         else => warnInvalid(o, id, spec, 1295),
     }
-    if (update and p.internal_clock != null) {
-        clocks_lock.lock();
-        var l = clocks;
-        while (l != null) : (l = l.*.next) {
-            const cache: *Cache = @ptrCast(@alignCast(l.*.data));
-            if (cache.clock == p.internal_clock) updateCache(cache);
-        }
-        clocks_lock.unlock();
-    }
+    if (update) sinty_net_refresh_client_cache(p.internal_clock);
 }
 
 fn clientGet(o: [*c]c.GObject, id: c.guint, v: [*c]c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
@@ -517,53 +514,12 @@ fn clientGet(o: [*c]c.GObject, id: c.guint, v: [*c]c.GValue, spec: [*c]c.GParamS
     }
 }
 
-fn syncedCb(_: [*c]c.GstClock, synced: c.gboolean, self: [*c]c.GstClock) callconv(.c) void {
-    _ = c.gst_clock_set_synced(self, synced);
-}
-
 fn clientConstructed(o: [*c]c.GObject) callconv(.c) void {
     const s: *Client = @ptrCast(@alignCast(o));
     const p = priv(s);
     client_parent.?.constructed.?(o);
-    var cache: ?*Cache = null;
-    clocks_lock.lock();
-    var l = clocks;
-    while (l != null) : (l = l.*.next) {
-        const tmp: *Cache = @ptrCast(@alignCast(l.*.data));
-        const ic = internalOf(tmp.clock);
-        if (ic.marked_corrupted != 0) continue;
-        if (std.mem.orderZ(u8, ic.address, p.address) == .eq and ic.port == p.port) {
-            cache = tmp;
-            if (tmp.remove_id != null) {
-                c.gst_clock_id_unschedule(tmp.remove_id);
-                tmp.remove_id = null;
-            }
-            break;
-        }
-    }
-    if (cache == null) {
-        const ic: *Internal = @ptrCast(@alignCast(c.g_object_new(internalType(), "address", p.address, "port", p.port, "is-ntp", p.is_ntp, @as(?*anyopaque, null))));
-        _ = c.gst_object_ref_sink(ic);
-        if (ic.marked_corrupted != 0) {
-            c.gst_object_unref(ic);
-        } else {
-            const nc = std.heap.c_allocator.create(Cache) catch unreachable;
-            nc.* = .{ .clock = clk(ic), .clocks = null, .remove_id = null };
-            clocks = c.g_list_prepend(clocks, nc);
-            obj(ic).flags |= c.GST_OBJECT_FLAG_MAY_BE_LEAKED;
-            cache = nc;
-        }
-    }
-    if (cache) |cc| {
-        cc.clocks = c.g_list_prepend(cc.clocks, s);
-        lock(cc.clock);
-        if (c.gst_clock_is_synced(cc.clock) != 0) _ = c.gst_clock_set_synced(clk(s), 1);
-        p.synced_id = c.g_signal_connect_data(cc.clock, "synced", @ptrCast(&syncedCb), s, null, 0);
-        unlock(cc.clock);
-        p.internal_clock = cc.clock;
-    }
-    clocks_lock.unlock();
-    if (cache == null) _ = c.gst_clock_set_synced(clk(s), 0);
+    const member = cacheClient(p);
+    sinty_net_attach_client_cache(s, &member);
 }
 
 fn clientInternalTime(k: [*c]c.GstClock) callconv(.c) c.GstClockTime {
@@ -643,22 +599,4 @@ pub export fn gst_ntp_clock_new(name: [*c]const u8, addr: [*c]const u8, port: c.
     const r = c.g_object_new(gst_ntp_clock_get_type(), "name", name, "address", addr, "port", port, "base-time", base, @as(?*anyopaque, null));
     _ = c.gst_object_ref_sink(r);
     return @ptrCast(@alignCast(r));
-}
-
-pub export fn gst_net_client_clock_deinit() void {
-    clocks_lock.lock();
-    const list = clocks;
-    clocks = null;
-    var l = list;
-    while (l != null) : (l = l.*.next) {
-        const cache: *Cache = @ptrCast(@alignCast(l.*.data));
-        if (cache.remove_id != null) {
-            c.gst_clock_id_unschedule(cache.remove_id);
-            c.gst_clock_id_unref(cache.remove_id);
-        }
-        c.gst_object_unref(cache.clock);
-        std.heap.c_allocator.destroy(cache);
-    }
-    c.g_list_free(list);
-    clocks_lock.unlock();
 }
