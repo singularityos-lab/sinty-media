@@ -90,33 +90,28 @@ pub export fn gst_control_point_get_type() c.GType {
     }.f);
 }
 
+extern fn sinty_controller_register_interpolation_mode([*]c.GEnumValue) c.GType;
+extern fn sinty_controller_register_lfo_waveform([*]c.GEnumValue) c.GType;
+extern fn sinty_controller_install_interpolation_properties(*c.GObjectClass, c.GType) void;
+extern fn sinty_controller_install_trigger_properties(*c.GObjectClass) void;
+extern fn sinty_controller_install_lfo_properties(*c.GObjectClass, c.GType) void;
+
 pub export fn gst_interpolation_mode_get_type() c.GType {
     return mode_once.get(struct {
-        var values = [_]c.GEnumValue{
-            .{ .value = c.GST_INTERPOLATION_MODE_NONE, .value_name = "GST_INTERPOLATION_MODE_NONE", .value_nick = "none" },
-            .{ .value = c.GST_INTERPOLATION_MODE_LINEAR, .value_name = "GST_INTERPOLATION_MODE_LINEAR", .value_nick = "linear" },
-            .{ .value = c.GST_INTERPOLATION_MODE_CUBIC, .value_name = "GST_INTERPOLATION_MODE_CUBIC", .value_nick = "cubic" },
-            .{ .value = c.GST_INTERPOLATION_MODE_CUBIC_MONOTONIC, .value_name = "GST_INTERPOLATION_MODE_CUBIC_MONOTONIC", .value_nick = "cubic-monotonic" },
-            .{ .value = 0, .value_name = null, .value_nick = null },
-        };
+        var values: [5]c.GEnumValue = undefined;
+
         fn f() c.GType {
-            return c.g_enum_register_static(c.g_intern_static_string("GstInterpolationMode"), &values);
+            return sinty_controller_register_interpolation_mode(&values);
         }
     }.f);
 }
 
 pub export fn gst_lfo_waveform_get_type() c.GType {
     return wave_once.get(struct {
-        var values = [_]c.GEnumValue{
-            .{ .value = c.GST_LFO_WAVEFORM_SINE, .value_name = "GST_LFO_WAVEFORM_SINE", .value_nick = "sine" },
-            .{ .value = c.GST_LFO_WAVEFORM_SQUARE, .value_name = "GST_LFO_WAVEFORM_SQUARE", .value_nick = "square" },
-            .{ .value = c.GST_LFO_WAVEFORM_SAW, .value_name = "GST_LFO_WAVEFORM_SAW", .value_nick = "saw" },
-            .{ .value = c.GST_LFO_WAVEFORM_REVERSE_SAW, .value_name = "GST_LFO_WAVEFORM_REVERSE_SAW", .value_nick = "reverse-saw" },
-            .{ .value = c.GST_LFO_WAVEFORM_TRIANGLE, .value_name = "GST_LFO_WAVEFORM_TRIANGLE", .value_nick = "triangle" },
-            .{ .value = 0, .value_name = null, .value_nick = null },
-        };
+        var values: [6]c.GEnumValue = undefined;
+
         fn f() c.GType {
-            return c.g_enum_register_static(c.g_intern_static_string("GstLFOWaveform"), &values);
+            return sinty_controller_register_lfo_waveform(&values);
         }
     }.f);
 }
@@ -326,7 +321,7 @@ fn interpClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     const gc: *c.GObjectClass = @ptrCast(@alignCast(k));
     gc.set_property = interpSet;
     gc.get_property = interpGet;
-    c.g_object_class_install_property(gc, 1, c.g_param_spec_enum("mode", "Mode", "Interpolation mode", gst_interpolation_mode_get_type(), c.GST_INTERPOLATION_MODE_NONE, c.G_PARAM_READWRITE | c.G_PARAM_STATIC_STRINGS));
+    sinty_controller_install_interpolation_properties(gc, gst_interpolation_mode_get_type());
 }
 
 pub export fn gst_interpolation_control_source_get_type() c.GType {
@@ -395,7 +390,7 @@ fn triggerClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     const gc: *c.GObjectClass = @ptrCast(@alignCast(k));
     gc.set_property = triggerSet;
     gc.get_property = triggerGetProp;
-    c.g_object_class_install_property(gc, 1, c.g_param_spec_int64("tolerance", "Tolerance", "Amount of ns a control time can be off to still trigger", 0, std.math.maxInt(i64), 0, c.G_PARAM_READWRITE | c.G_PARAM_STATIC_STRINGS));
+    sinty_controller_install_trigger_properties(gc);
 }
 
 pub export fn gst_trigger_control_source_get_type() c.GType {
@@ -564,13 +559,7 @@ fn lfoClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     gc.finalize = lfoFinalize;
     gc.set_property = lfoSet;
     gc.get_property = lfoGet;
-    const rw = c.G_PARAM_READWRITE | c.G_PARAM_STATIC_STRINGS;
-    const ctl = rw | c.GST_PARAM_CONTROLLABLE;
-    c.g_object_class_install_property(gc, 1, c.g_param_spec_enum("waveform", "Waveform", "Waveform", gst_lfo_waveform_get_type(), c.GST_LFO_WAVEFORM_SINE, rw));
-    c.g_object_class_install_property(gc, 2, c.g_param_spec_double("frequency", "Frequency", "Frequency of the waveform", std.math.floatMin(f64), std.math.floatMax(f64), 1.0, ctl));
-    c.g_object_class_install_property(gc, 3, c.g_param_spec_uint64("timeshift", "Timeshift", "Timeshift of the waveform to the right", 0, std.math.maxInt(u64), 0, ctl));
-    c.g_object_class_install_property(gc, 4, c.g_param_spec_double("amplitude", "Amplitude", "Amplitude of the waveform", 0.0, 1.0, 1.0, ctl));
-    c.g_object_class_install_property(gc, 5, c.g_param_spec_double("offset", "Offset", "Offset of the waveform", 0.0, 1.0, 1.0, ctl));
+    sinty_controller_install_lfo_properties(gc, gst_lfo_waveform_get_type());
 }
 
 pub export fn gst_lfo_control_source_get_type() c.GType {

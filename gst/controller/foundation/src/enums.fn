@@ -1,0 +1,64 @@
+package sinty.controller
+
+struct EnumValue {
+    Value i32 = 0
+    Name *const u8
+    Nick *const u8
+}
+
+extern c fn internStaticTypeName(name *const u8) *const u8 as g_intern_static_string
+extern c fn registerEnum(name *const u8, values *const EnumValue) usize as g_enum_register_static
+
+extern c fn RegisterInterpolationMode(values *EnumValue)
+    usize as sinty_controller_register_interpolation_mode {
+    // SAFETY: the enum storage remains live for the lifetime of the GType.
+    unsafe {
+        *values = EnumValue { Name = cString("GST_INTERPOLATION_MODE_NONE") Nick = cString("none") }
+        *(values + 1) = EnumValue {
+            Value = 1
+            Name = cString("GST_INTERPOLATION_MODE_LINEAR")
+            Nick = cString("linear")
+        }
+        *(values + 2) = EnumValue {
+            Value = 2
+            Name = cString("GST_INTERPOLATION_MODE_CUBIC")
+            Nick = cString("cubic")
+        }
+        *(values + 3) = EnumValue {
+            Value = 3
+            Name = cString("GST_INTERPOLATION_MODE_CUBIC_MONOTONIC")
+            Nick = cString("cubic-monotonic")
+        }
+        *(values + 4) = EnumValue { Name = null<*const u8>() Nick = null<*const u8>() }
+        return registerEnum(internStaticTypeName(cString("GstInterpolationMode")), values)
+    }
+}
+
+extern c fn RegisterLfoWaveform(values *EnumValue) usize as sinty_controller_register_lfo_waveform {
+    // SAFETY: the enum storage remains live for the lifetime of the GType.
+    unsafe {
+        *values = EnumValue { Name = cString("GST_LFO_WAVEFORM_SINE") Nick = cString("sine") }
+        *(values + 1) = EnumValue {
+            Value = 1
+            Name = cString("GST_LFO_WAVEFORM_SQUARE")
+            Nick = cString("square")
+        }
+        *(values + 2) = EnumValue {
+            Value = 2
+            Name = cString("GST_LFO_WAVEFORM_SAW")
+            Nick = cString("saw")
+        }
+        *(values + 3) = EnumValue {
+            Value = 3
+            Name = cString("GST_LFO_WAVEFORM_REVERSE_SAW")
+            Nick = cString("reverse-saw")
+        }
+        *(values + 4) = EnumValue {
+            Value = 4
+            Name = cString("GST_LFO_WAVEFORM_TRIANGLE")
+            Nick = cString("triangle")
+        }
+        *(values + 5) = EnumValue { Name = null<*const u8>() Nick = null<*const u8>() }
+        return registerEnum(internStaticTypeName(cString("GstLFOWaveform")), values)
+    }
+}

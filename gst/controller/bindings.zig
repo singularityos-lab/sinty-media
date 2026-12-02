@@ -270,6 +270,9 @@ fn directInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     self.last_value = std.math.floatMax(f64);
 }
 
+extern fn sinty_controller_install_direct_properties(*c.GObjectClass, c.GType) void;
+extern fn sinty_controller_install_argb_properties(*c.GObjectClass, c.GType) void;
+
 fn directClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     direct_parent = @ptrCast(@alignCast(c.g_type_class_peek_parent(k)));
     const gc: *c.GObjectClass = @ptrCast(@alignCast(k));
@@ -283,12 +286,7 @@ fn directClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     bc.get_value = directValue;
     bc.get_value_array = directArray;
     bc.get_g_value_array = directGArray;
-    var props = [_][*c]c.GParamSpec{
-        null,
-        c.g_param_spec_object("control-source", "ControlSource", "The control source", c.gst_control_source_get_type(), c.G_PARAM_READWRITE | c.G_PARAM_CONSTRUCT | c.G_PARAM_STATIC_STRINGS),
-        c.g_param_spec_boolean("absolute", "Absolute", "Whether the control values are absolute", 0, c.G_PARAM_READWRITE | c.G_PARAM_CONSTRUCT_ONLY | c.G_PARAM_STATIC_STRINGS),
-    };
-    c.g_object_class_install_properties(gc, props.len, &props);
+    sinty_controller_install_direct_properties(gc, c.gst_control_source_get_type());
 }
 
 pub export fn gst_direct_control_binding_get_type() c.GType {
@@ -439,16 +437,7 @@ fn argbClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     bc.get_value = argbValue;
     bc.get_value_array = argbArray;
     bc.get_g_value_array = argbGArray;
-    const f = c.G_PARAM_READWRITE | c.G_PARAM_CONSTRUCT | c.G_PARAM_STATIC_STRINGS;
-    const t = c.gst_control_source_get_type();
-    var props = [_][*c]c.GParamSpec{
-        null,
-        c.g_param_spec_object("control-source-a", "ControlSource A", "The control source for the alpha color component", t, f),
-        c.g_param_spec_object("control-source-r", "ControlSource R", "The control source for the red color component", t, f),
-        c.g_param_spec_object("control-source-g", "ControlSource G", "The control source for the green color component", t, f),
-        c.g_param_spec_object("control-source-b", "ControlSource B", "The control source for the blue color component", t, f),
-    };
-    c.g_object_class_install_properties(gc, props.len, &props);
+    sinty_controller_install_argb_properties(gc, c.gst_control_source_get_type());
 }
 
 pub export fn gst_argb_control_binding_get_type() c.GType {

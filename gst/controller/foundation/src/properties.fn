@@ -1,0 +1,131 @@
+package sinty.controller
+
+fn readWriteStatic() u32 {
+    const readWrite u32 = 3
+    const staticStrings u32 = 224
+    readWrite | staticStrings
+}
+
+extern c fn installProperty(class *void, id u32, spec *void) void
+    as g_object_class_install_property
+
+extern c fn objectSpec(name *const u8, nick *const u8, blurb *const u8, typ usize, flags u32)
+    *void as g_param_spec_object
+
+extern c fn booleanSpec(name *const u8, nick *const u8, blurb *const u8, default i32, flags u32)
+    *void as g_param_spec_boolean
+
+extern c fn enumSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    typ usize,
+    default i32,
+    flags u32
+) *void as g_param_spec_enum
+
+extern c fn signedSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    minimum i64,
+    maximum i64,
+    default i64,
+    flags u32
+) *void as g_param_spec_int64
+
+extern c fn unsignedSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    minimum u64,
+    maximum u64,
+    default u64,
+    flags u32
+) *void as g_param_spec_uint64
+
+extern c fn doubleSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    minimum f64,
+    maximum f64,
+    default f64,
+    flags u32
+) *void as g_param_spec_double
+
+extern c fn InstallDirectProperties(class *void, sourceType usize)
+    void as sinty_controller_install_direct_properties {
+    // SAFETY: class is being initialized and property strings have static lifetime.
+    unsafe {
+        const flags = readWriteStatic()
+        const construct u32 = 4
+        const constructOnly u32 = 8
+        installProperty(class, 1, objectSpec(cString("control-source"), cString("ControlSource"),
+            cString("The control source"), sourceType, flags | construct))
+        installProperty(class, 2, booleanSpec(cString("absolute"), cString("Absolute"),
+            cString("Whether the control values are absolute"), 0, flags | constructOnly))
+    }
+}
+
+extern c fn InstallArgbProperties(class *void, sourceType usize)
+    void as sinty_controller_install_argb_properties {
+    // SAFETY: class is being initialized and property strings have static lifetime.
+    unsafe {
+        const construct u32 = 4
+        const flags = readWriteStatic() | construct
+        installProperty(class, 1, objectSpec(cString("control-source-a"),
+            cString("ControlSource A"),
+            cString("The control source for the alpha color component"), sourceType, flags))
+        installProperty(class, 2, objectSpec(cString("control-source-r"),
+            cString("ControlSource R"),
+            cString("The control source for the red color component"), sourceType, flags))
+        installProperty(class, 3, objectSpec(cString("control-source-g"),
+            cString("ControlSource G"),
+            cString("The control source for the green color component"), sourceType, flags))
+        installProperty(class, 4, objectSpec(cString("control-source-b"),
+            cString("ControlSource B"),
+            cString("The control source for the blue color component"), sourceType, flags))
+    }
+}
+
+extern c fn InstallInterpolationProperties(class *void, modeType usize)
+    void as sinty_controller_install_interpolation_properties {
+    // SAFETY: class is being initialized and property strings have static lifetime.
+    unsafe {
+        installProperty(class, 1, enumSpec(cString("mode"), cString("Mode"),
+            cString("Interpolation mode"), modeType, 0, readWriteStatic()))
+    }
+}
+
+extern c fn InstallTriggerProperties(class *void)
+    void as sinty_controller_install_trigger_properties {
+    // SAFETY: class is being initialized and property strings have static lifetime.
+    unsafe {
+        installProperty(class, 1, signedSpec(cString("tolerance"), cString("Tolerance"),
+            cString("Amount of ns a control time can be off to still trigger"),
+            0, 9223372036854775807, 0, readWriteStatic()))
+    }
+}
+
+extern c fn InstallLfoProperties(class *void, waveformType usize)
+    void as sinty_controller_install_lfo_properties {
+    // SAFETY: class is being initialized and property strings have static lifetime.
+    unsafe {
+        const flags = readWriteStatic()
+        const controllableFlag u32 = 512
+        const controllable = flags | controllableFlag
+        installProperty(class, 1, enumSpec(cString("waveform"), cString("Waveform"),
+            cString("Waveform"), waveformType, 0, flags))
+        installProperty(class, 2, doubleSpec(cString("frequency"), cString("Frequency"),
+            cString("Frequency of the waveform"),
+            2.2250738585072014e-308, 1.7976931348623157e308, 1.0, controllable))
+        installProperty(class, 3, unsignedSpec(cString("timeshift"), cString("Timeshift"),
+            cString("Timeshift of the waveform to the right"),
+            0, 18446744073709551615, 0, controllable))
+        installProperty(class, 4, doubleSpec(cString("amplitude"), cString("Amplitude"),
+            cString("Amplitude of the waveform"), 0.0, 1.0, 1.0, controllable))
+        installProperty(class, 5, doubleSpec(cString("offset"), cString("Offset"),
+            cString("Offset of the waveform"), 0.0, 1.0, 1.0, controllable))
+    }
+}
