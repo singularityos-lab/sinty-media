@@ -1,5 +1,7 @@
 package sinty.fft
 
+extern c fn releaseScratch(data *void) void as g_free
+
 struct Transform {
     Context *const void
     Size usize

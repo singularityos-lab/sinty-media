@@ -1,4 +1,5 @@
 #include <dlfcn.h>
+#include <glib.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -44,4 +45,15 @@ double (*sinty_fft_sine(void))(double)
 {
 	pthread_once(&libm_once, resolve_libm);
 	return libm_sin;
+}
+
+
+void *sinty_fft_alloc_f32(size_t n, size_t width)
+{
+	return g_malloc_n(n, width);
+}
+
+void *sinty_fft_alloc_f64(size_t n, size_t width)
+{
+	return g_malloc_n(n, width);
 }

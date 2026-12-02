@@ -1,0 +1,9 @@
+package sinty.fft
+
+fn halfDifferenceF64(a f64, b f64) f64 {
+    a - b * 0.5
+}
+
+fn halfDifferenceF32(a f32, b f32) f32 {
+    narrowF32(f64.From(a) - f64.From(b) * 0.5)
+}

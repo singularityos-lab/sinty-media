@@ -123,9 +123,13 @@ pub fn build(b: *std.Build) void {
     const fft_path = "gst/fft/foundation";
     const fft_build = b.addSystemCommand(&.{ "make", "-C", fft_path });
     fft_build.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
-    nativeTarget(b, fft_build, target);
+    fft_build.addArg(b.fmt("ZIG={s}", .{b.graph.zig_exe}));
+    if (target.query.isNativeTriple())
+        fft_build.addArg(b.fmt("CC={s} cc", .{b.graph.zig_exe}))
+    else
+        nativeTarget(b, fft_build, target);
     const fft_inputs = [_][]const u8{
-        "Makefile", "foundation.package", "foundation.lock", "src/length.fn", "src/window.fn", "src/twiddle.fn", "src/work.fn", "src/f64.fn", "src/real-f64.fn",
+        "Makefile", "foundation.package", "foundation.lock", "src/length.fn", "src/window.fn", "src/twiddle.fn", "src/work.fn", "src/f64.fn", "src/real-f64.fn", "native/zig-ar.sh", "src/half.fn",
     };
     for (fft_inputs) |file| fft_build.addFileInput(b.path(b.pathJoin(&.{ fft_path, file })));
     fft_build.addFileInput(b.path("tools/foundation-cc.sh"));
@@ -157,6 +161,7 @@ pub fn build(b: *std.Build) void {
             b.addInstallArtifact(lib, .{});
         media_step.dependOn(&inst.step);
         if (fft) {
+            lib.lto = .thin;
             lib.setVersionScript(b.path(fft_path ++ "/native/exports.map"));
             b.step("fft", "build the GStreamer FFT library").dependOn(&inst.step);
         }
@@ -167,6 +172,7 @@ pub fn build(b: *std.Build) void {
             tm.addCSourceFile(.{ .file = b.path(fft_path ++ "/native/convert.c") });
         }
         const t = b.addTest(.{ .root_module = tm, .use_llvm = true });
+        if (fft) t.lto = .thin;
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
 

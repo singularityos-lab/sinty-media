@@ -5,8 +5,7 @@ struct ComplexF64 {
     I f64
 }
 
-extern c fn allocateF64(n usize, size usize) *ComplexF64 as g_malloc_n
-extern c fn releaseF64(data *void) void as g_free
+extern c fn allocateF64(n usize, size usize) *ComplexF64 as sinty_fft_alloc_f64
 
 fn radix2F64(out *ComplexF64, tw *const ComplexF64, stride usize, m usize, n usize) void {
     // SAFETY: the radix-two stage has two output lanes of m elements and two live inputs.
@@ -65,8 +64,8 @@ fn radix3F64(out *ComplexF64, tw *const ComplexF64, stride usize, m usize, n usi
                 const si = bi + ci
                 const dr = (br - cr) * epi
                 const di = (bi - ci) * epi
-                const yr = a.R - sr * 0.5
-                const yi = a.I - si * 0.5
+                const yr = halfDifferenceF64(a.R, sr)
+                const yi = halfDifferenceF64(a.I, si)
                 *x = ComplexF64 { R = a.R + sr I = a.I + si }
                 *z = ComplexF64 { R = yr + di I = yi - dr }
                 *y = ComplexF64 { R = yr - di I = yi + dr }
@@ -301,7 +300,7 @@ fn genericF64(
             genericBlockF64(block, scratch, tw, stride, n, m, p)
             block = block + size
         }
-        releaseF64(scratch)
+        releaseScratch(scratch)
     }
 }
 

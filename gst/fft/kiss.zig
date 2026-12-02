@@ -29,6 +29,28 @@ extern fn sinty_fft_gather_i32(out: [*]i32, input: [*]const i32, count: usize, o
 extern fn sinty_fft_gather_f32(out: [*]f32, input: [*]const f32, count: usize, order: [*]const u32) void;
 extern fn sinty_fft_gather_f64(out: [*]f64, input: [*]const f64, count: usize, order: [*]const u32) void;
 
+extern fn sinty_fft_work_f32(
+    out: [*]u8,
+    twiddles: [*]const u8,
+    factors: *const [64]usize,
+    n: usize,
+    inverse: bool,
+) void;
+
+extern fn sinty_fft_forward_f32(
+    freq: [*]u8,
+    time: [*]const u8,
+    roots: [*]const u8,
+    n: usize,
+) void;
+
+extern fn sinty_fft_inverse_f32(
+    time: [*]u8,
+    freq: [*]const u8,
+    roots: [*]const u8,
+    n: usize,
+) void;
+
 extern fn sinty_fft_work_f64(
     out: [*]u8,
     twiddles: [*]const u8,
@@ -318,6 +340,10 @@ pub fn Fft(comptime T: type) type {
                 sinty_fft_work_f64(@ptrCast(out), @ptrCast(st.twiddles.ptr), &st.factors, st.nfft, st.inverse);
                 return;
             }
+            if (T == f32) {
+                sinty_fft_work_f32(@ptrCast(out), @ptrCast(st.twiddles.ptr), &st.factors, st.nfft, st.inverse);
+                return;
+            }
             sinty_fft_work(@ptrCast(out), &st.factors, st.nfft, @sizeOf(Cpx), st, butterfly);
         }
 
@@ -358,6 +384,10 @@ pub fn Fft(comptime T: type) type {
                 sinty_fft_forward_f64(@ptrCast(freq), @ptrCast(st.tmp.ptr), @ptrCast(st.super.ptr), n);
                 return;
             }
+            if (T == f32) {
+                sinty_fft_forward_f32(@ptrCast(freq), @ptrCast(st.tmp.ptr), @ptrCast(st.super.ptr), n);
+                return;
+            }
             var tdc = st.tmp[0];
             fixdiv(&tdc, 2);
             freq[0].r = add(tdc.r, tdc.i);
@@ -393,6 +423,11 @@ pub fn Fft(comptime T: type) type {
             const n = st.nfft;
             if (T == f64) {
                 sinty_fft_inverse_f64(@ptrCast(st.tmp.ptr), @ptrCast(freq), @ptrCast(st.super.ptr), n);
+                complexFft(st, st.tmp.ptr, @ptrCast(time));
+                return;
+            }
+            if (T == f32) {
+                sinty_fft_inverse_f32(@ptrCast(st.tmp.ptr), @ptrCast(freq), @ptrCast(st.super.ptr), n);
                 complexFft(st, st.tmp.ptr, @ptrCast(time));
                 return;
             }
