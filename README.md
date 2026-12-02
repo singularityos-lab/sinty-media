@@ -1,6 +1,6 @@
 # Sinty Media
 
-A drop-in replacement for the GStreamer 1.x libraries, written in Zig. Applications
+A drop-in replacement for the GStreamer 1.x libraries, written in Zig and Foundation. Applications
 built against GStreamer load `libgstreamer-1.0.so.0` and the base plugin libraries
 from Sinty Media with no rebuild: the exported symbols, types and behaviour match
 GStreamer 1.28.
@@ -17,9 +17,9 @@ behave like GStreamer and open devices themselves.
   tag, rtp and the others in gst-plugins-base) and the WebRTC library from
   gst-plugins-bad.
 - `plugins/`: the gst-plugins-base elements, `video4linux2`, `videocrop`,
-  `pipewiresrc` for screen and audio capture, and `sintymedia`, the element that
-  reads from `sinty-mediad`.
-- `mediad/`: the session media service. Each capture source runs in an isolated
+  and `pipewiresrc` for screen and audio capture.
+- `sintymedia/`: the GStreamer element that reads from `sinty-mediad`.
+- `sinty-mediad/`: the session media service. Each capture source runs in an isolated
   worker process.
 - `tests/diff/`: differential tests. Each test runs against the real GStreamer and
   against Sinty Media and must print the same output.
@@ -28,7 +28,9 @@ behave like GStreamer and open devices themselves.
 
 ## Build
 
-Requires Zig 0.16, GLib and the GStreamer development headers.
+Requires Zig 0.16, Foundation SDK 1.0.1, GLib and the GStreamer development headers.
+The root `foundation.workspace` lists the Foundation packages. Zig and Make build
+the native dependencies. The media service and GStreamer plugin share the wire package.
 
 ```sh
 zig build

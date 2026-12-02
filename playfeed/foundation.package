@@ -1,0 +1,7 @@
+format foundation.package/v1
+name sinty.media.playfeed
+version 0.1.0
+language 1
+fcs standard
+source src
+dependency sinty.media.wire 0.1.0 path ../media-wire

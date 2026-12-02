@@ -7,8 +7,9 @@ PKG_CONFIG ?= pkg-config
 WAYLAND_SCANNER ?= wayland-scanner
 
 out := $(abspath $(BUILD_DIR))
-manifest := foundation/foundation.package foundation/foundation.lock
-sources := $(wildcard foundation/src/*.fn) capture.fn hardware.fn native_memory.fn options.fn stream.fn
+manifest := foundation.package foundation.lock
+sources := $(wildcard src/*.fn)
+hwtest_sources := $(filter-out src/main.fn,$(sources))
 protocol := ../protocols/wlr-screencopy-unstable-v1.xml
 header := $(out)/wlr-screencopy-unstable-v1-client-protocol.h
 objects := $(addprefix $(out)/,wayland.o wlr-screencopy.o vaenc.o v4l2enc.o)
@@ -27,29 +28,17 @@ cast-audio: $(out)/bin/sinty-cast-audio
 
 cast-hwtest: $(out)/bin/sinty-cast-hwtest
 
-check: $(out)/capture/src/main.fn $(out)/capture/tests/cast.fn $(out)/hwtest/src/main.fn
-	$(FOUNDATION) lint "$(out)/capture"
+check: $(out)/hwtest/src/main.fn
+	$(FOUNDATION) lint "$(CURDIR)"
 	$(FOUNDATION) lint "$(out)/hwtest"
 
-test: $(out)/capture/src/main.fn $(out)/capture/tests/cast.fn $(objects)
-	$(foundation_env) $(FOUNDATION) test "$(out)/capture" --backend c
+test: $(objects)
+	$(foundation_env) $(FOUNDATION) test "$(CURDIR)" --backend c
 
-$(out)/capture/tests/cast.fn: tests/cast.fn
-	mkdir -p "$(@D)"
-	cp "$<" "$@"
-
-$(out)/capture/src/main.fn: main.fn $(sources) $(manifest) Makefile
+$(out)/hwtest/src/main.fn: hwtest.fn $(hwtest_sources) $(manifest) Makefile
 	mkdir -p "$(@D)" "$(@D)/../tests"
 	cp $(manifest) "$(@D)/.."
-	printf "\ntest_source tests\n" >> "$(@D)/../foundation.package"
-	cp $(sources) "$(@D)"
-	cp "$<" "$@"
-
-$(out)/hwtest/src/main.fn: hwtest.fn $(sources) $(manifest) Makefile
-	mkdir -p "$(@D)" "$(@D)/../tests"
-	cp $(manifest) "$(@D)/.."
-	printf "\ntest_source tests\n" >> "$(@D)/../foundation.package"
-	cp $(sources) "$(@D)"
+	cp $(hwtest_sources) "$(@D)"
 	cp "$<" "$@"
 
 $(header): $(protocol)
@@ -75,9 +64,9 @@ $(out)/v4l2enc.o: v4l2enc.c v4l2enc.h
 	mkdir -p "$(@D)"
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -c "$<" -o "$@"
 
-$(out)/bin/sinty-cast: $(out)/capture/src/main.fn $(objects) ../tools/foundation-cc.sh
+$(out)/bin/sinty-cast: $(sources) $(manifest) $(objects) ../tools/foundation-cc.sh Makefile
 	mkdir -p "$(@D)"
-	$(foundation_env) $(FOUNDATION) build "$(out)/capture" -o "$@" --backend c
+	$(foundation_env) $(FOUNDATION) build "$(CURDIR)" -o "$@" --backend c
 
 $(out)/bin/sinty-cast-hwtest: $(out)/hwtest/src/main.fn $(objects) ../tools/foundation-cc.sh
 	mkdir -p "$(@D)"

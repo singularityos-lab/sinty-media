@@ -2,3 +2,5 @@ format foundation.lock/v1
 root sinty.media 0.1.0
 target linux
 native c sinty_media_plugin - sha256:12d6898ee4cea4aa47d7e49c873af8c2238f789f028a38eddf63a1170c26a160
+package sinty.media.wire 0.1.0 sha256:fdfecfddc6c513a85b48b4d9dffa432e98e28a29bb6303ee0b394da2ccc0a251 path ../media-wire
+edge sinty.media sinty.media.wire

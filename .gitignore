@@ -5,7 +5,7 @@ zig-out/
 *.o
 zig-img/
 
-/cast/build/
-/mediad/build/
-/plugins/sintymedia/build/
-/gst/allocators/foundation/build/
+/sinty-cast/build/
+/sinty-mediad/build/
+/sintymedia/build/
+/gst-allocators/build/

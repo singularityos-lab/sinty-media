@@ -12,8 +12,8 @@ core := $(out)/lib/libsinty_fft.a
 project := $(out)/foundation
 manifests := foundation.package foundation.lock
 sources := $(wildcard src/*.fn)
-linker := ../../../tools/foundation-cc.sh
-archiver := ../../../tools/foundation-ar.sh
+linker := ../tools/foundation-cc.sh
+archiver := ../tools/foundation-ar.sh
 
 .PHONY: all check
 

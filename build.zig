@@ -98,6 +98,12 @@ fn cStringBytes(b: *std.Build, value: []const u8) []const u8 {
     return encoded;
 }
 
+const media_wire_inputs = [_][]const u8{
+    "media-wire/foundation.package", "media-wire/foundation.lock",
+    "media-wire/src/packets.fn", "media-wire/src/requests.fn", "media-wire/src/sync.fn",
+    "media-wire/src/unix.fn", "media-wire/src/wire.fn",
+};
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -120,7 +126,7 @@ pub fn build(b: *std.Build) void {
     config.addOption([]const u8, "plugin_subdir", relativeTo(prefix, if (flat) "/usr/lib" else pkgVar(b, "libdir", "/usr/lib")));
     config.addOption([]const u8, "helper_subdir", relativeTo(prefix, libexec));
 
-    const fft_path = "gst/fft/foundation";
+    const fft_path = "gst-fft";
     const fft_build = b.addSystemCommand(&.{ "make", "-C", fft_path });
     fft_build.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
     fft_build.addArg(b.fmt("ZIG={s}", .{b.graph.zig_exe}));
@@ -136,7 +142,7 @@ pub fn build(b: *std.Build) void {
     fft_build.addFileInput(b.path("tools/foundation-ar.sh"));
     const fft_out = fft_build.addPrefixedOutputDirectoryArg("BUILD_DIR=", "fft");
 
-    const riff_path = "gst/riff/foundation";
+    const riff_path = "gst-riff";
     const riff_build = b.addSystemCommand(&.{ "make", "-C", riff_path });
     riff_build.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
     riff_build.addArg(b.fmt("ZIG={s}", .{b.graph.zig_exe}));
@@ -155,7 +161,7 @@ pub fn build(b: *std.Build) void {
     riff_build.addFileInput(b.path("tools/foundation-ar.sh"));
     const riff_out = riff_build.addPrefixedOutputDirectoryArg("BUILD_DIR=", "riff");
 
-    const controller_path = "gst/controller/foundation";
+    const controller_path = "gst-controller";
     const controller_build = b.addSystemCommand(&.{ "make", "-C", controller_path });
     controller_build.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
     controller_build.addArg(b.fmt("ZIG={s}", .{b.graph.zig_exe}));
@@ -178,7 +184,7 @@ pub fn build(b: *std.Build) void {
     controller_build.addFileInput(b.path("tools/foundation-ar.sh"));
     const controller_out = controller_build.addPrefixedOutputDirectoryArg("BUILD_DIR=", "controller");
 
-    const net_path = "gst/net/foundation";
+    const net_path = "gst-net";
     const net_build = b.addSystemCommand(&.{ "make", "-C", net_path });
     net_build.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
     net_build.addArg(b.fmt("ZIG={s}", .{b.graph.zig_exe}));
@@ -287,7 +293,7 @@ pub fn build(b: *std.Build) void {
     }
 
     {
-        const path = "gst/allocators/foundation";
+        const path = "gst-allocators";
         const run = b.addSystemCommand(&.{ "make", "-C", path });
         run.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
         nativeTarget(b, run, target);
@@ -377,7 +383,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "ximagesink", .root = "plugins/ximagesink.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0", "x11", "xext", "xi" } },
         .{ .name = "xvimagesink", .root = "plugins/xvimagesink.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0", "x11", "xext", "xi", "xv" } },
         .{ .name = "video4linux2", .root = "plugins/video4linux2.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0", "gudev-1.0" } },
-        .{ .name = "sintymedia", .root = "plugins/sintymedia/Makefile", .system = &.{} },
+        .{ .name = "sintymedia", .root = "sintymedia/Makefile", .system = &.{} },
         .{ .name = "va", .root = "plugins/va.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0", "libva", "libva-drm" } },
         .{ .name = "app", .root = "plugins/app.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-app-1.0" } },
     };
@@ -394,7 +400,7 @@ pub fn build(b: *std.Build) void {
             if (!wanted) continue;
         }
         if (std.mem.eql(u8, pl.name, "sintymedia")) {
-            const run = b.addSystemCommand(&.{ "make", "-C", "plugins/sintymedia" });
+            const run = b.addSystemCommand(&.{ "make", "-C", "sintymedia" });
             run.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
             nativeTarget(b, run, target);
             const config_header = b.addWriteFiles().add("sintymedia-config.h", b.fmt(
@@ -403,20 +409,18 @@ pub fn build(b: *std.Build) void {
             ));
             run.addPrefixedFileArg("CONFIG_HEADER=", config_header);
             const inputs = [_][]const u8{
-                "plugins/sintymedia/Makefile",                      "tools/foundation-cc.sh",
-                "plugins/sintymedia/foundation/foundation.package", "plugins/sintymedia/foundation/foundation.lock",
-                "plugins/sintymedia/foundation/src/connections.fn", "plugins/sintymedia/foundation/src/errors.fn",
-                "plugins/sintymedia/foundation/src/frames.fn",      "plugins/sintymedia/foundation/src/handshake.fn",
-                "plugins/sintymedia/foundation/src/source.fn",      "plugins/sintymedia/foundation/src/stream.fn",
-                "plugins/sintymedia/foundation/native/plugin.c",    "plugins/sintymedia/foundation/native/state.c",
-                "plugins/sintymedia/foundation/native/exports.map", "mediad/foundation/src/wire.fn",
-                "mediad/foundation/src/requests.fn",                "mediad/foundation/src/packets.fn",
-                "mediad/foundation/src/unix.fn",                    "mediad/foundation/src/sync.fn",
-                "mediad/foundation/native/gst.c",                   "mediad/foundation/native/memory.c",
-                "mediad/foundation/native/unix.c",                  "mediad/foundation/native/wire.c",
-                "mediad/foundation/native/wire.h",
+                "sintymedia/Makefile", "tools/foundation-cc.sh",
+                "sintymedia/foundation.package", "sintymedia/foundation.lock",
+                "sintymedia/src/connections.fn", "sintymedia/src/errors.fn",
+                "sintymedia/src/frames.fn", "sintymedia/src/handshake.fn",
+                "sintymedia/src/source.fn", "sintymedia/src/stream.fn",
+                "sintymedia/native/plugin.c", "sintymedia/native/state.c",
+                "sintymedia/native/exports.map", "sinty-mediad/native/gst.c",
+                "sinty-mediad/native/memory.c", "sinty-mediad/native/unix.c",
+                "sinty-mediad/native/wire.c", "sinty-mediad/native/wire.h",
             };
             for (inputs) |file| run.addFileInput(b.path(file));
+            for (media_wire_inputs) |file| run.addFileInput(b.path(file));
             const dir = run.addPrefixedOutputDirectoryArg("BUILD_DIR=", "sintymedia");
             const file = dir.path(b, "libgstsintymedia.so");
             const inst = b.addInstallFileWithDir(file, .{ .custom = "plugins" }, "libgstsintymedia.so");
@@ -544,21 +548,23 @@ pub fn build(b: *std.Build) void {
     }
 
     {
-        const run = b.addSystemCommand(&.{ "make", "-C", "mediad" });
+        const run = b.addSystemCommand(&.{ "make", "-C", "sinty-mediad" });
         run.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
         nativeTarget(b, run, target);
         const inputs = [_][]const u8{
-            "mediad/Makefile",                    "tools/foundation-cc.sh",            "mediad/foundation/foundation.package",
-            "mediad/foundation/foundation.lock",  "mediad/foundation/native/gst.c",    "mediad/foundation/native/memory.c",
-            "mediad/foundation/native/unix.c",    "mediad/foundation/native/wire.c",   "mediad/foundation/native/wire.h",
-            "mediad/foundation/src/bus.fn",       "mediad/foundation/src/dispatch.fn", "mediad/foundation/src/held.fn",
-            "mediad/foundation/src/lifecycle.fn", "mediad/foundation/src/main.fn",     "mediad/foundation/src/packets.fn",
-            "mediad/foundation/src/pipelines.fn", "mediad/foundation/src/player.fn",   "mediad/foundation/src/requests.fn",
-            "mediad/foundation/src/samples.fn",   "mediad/foundation/src/sessions.fn", "mediad/foundation/src/slots.fn",
-            "mediad/foundation/src/sync.fn",      "mediad/foundation/src/unix.fn",     "mediad/foundation/src/wire.fn",
-            "mediad/foundation/src/workers.fn",
+            "sinty-mediad/Makefile", "tools/foundation-cc.sh",
+            "sinty-mediad/foundation.package", "sinty-mediad/foundation.lock",
+            "sinty-mediad/native/gst.c", "sinty-mediad/native/memory.c",
+            "sinty-mediad/native/unix.c", "sinty-mediad/native/wire.c",
+            "sinty-mediad/native/wire.h", "sinty-mediad/src/bus.fn",
+            "sinty-mediad/src/dispatch.fn", "sinty-mediad/src/held.fn",
+            "sinty-mediad/src/lifecycle.fn", "sinty-mediad/src/main.fn",
+            "sinty-mediad/src/pipelines.fn", "sinty-mediad/src/player.fn",
+            "sinty-mediad/src/samples.fn", "sinty-mediad/src/sessions.fn",
+            "sinty-mediad/src/slots.fn", "sinty-mediad/src/workers.fn",
         };
         for (inputs) |file| run.addFileInput(b.path(file));
+        for (media_wire_inputs) |file| run.addFileInput(b.path(file));
         const dir = run.addPrefixedOutputDirectoryArg("BUILD_DIR=", "mediad");
         const inst = b.addInstallBinFile(dir.path(b, "bin/sinty-mediad"), "sinty-mediad");
         b.step("mediad", "build the session media service").dependOn(&inst.step);
@@ -567,13 +573,13 @@ pub fn build(b: *std.Build) void {
 
     {
         const cast_files = [_][]const u8{
-            "cast/Makefile",                      "tools/foundation-cc.sh",                   "cast/wl.h",                      "cast/wayland.c",
-            "cast/vaenc.h",                       "cast/vaenc.c",                             "cast/v4l2enc.h",                 "cast/v4l2enc.c",
-            "cast/capture.fn",                    "cast/hardware.fn",                         "cast/native_memory.fn",          "cast/options.fn",
-            "cast/main.fn",                       "cast/hwtest.fn",                           "cast/stream.fn",                 "cast/audio.c",
-            "cast/foundation/foundation.package", "cast/foundation/foundation.lock",          "cast/foundation/src/annexb.fn",  "cast/foundation/src/bits.fn",
-            "cast/foundation/src/convert.fn",     "cast/foundation/src/encoder.fn",           "cast/foundation/src/headers.fn", "cast/foundation/src/transport.fn",
-            "cast/foundation/src/wayland.fn",     "protocols/wlr-screencopy-unstable-v1.xml",
+            "sinty-cast/Makefile",                      "tools/foundation-cc.sh",                   "sinty-cast/wl.h",                      "sinty-cast/wayland.c",
+            "sinty-cast/vaenc.h",                       "sinty-cast/vaenc.c",                             "sinty-cast/v4l2enc.h",                 "sinty-cast/v4l2enc.c",
+            "sinty-cast/src/capture.fn",                    "sinty-cast/src/hardware.fn",                         "sinty-cast/src/native_memory.fn",          "sinty-cast/src/options.fn",
+            "sinty-cast/src/main.fn",                       "sinty-cast/hwtest.fn",                           "sinty-cast/src/stream.fn",                 "sinty-cast/audio.c",
+            "sinty-cast/foundation.package", "sinty-cast/foundation.lock",          "sinty-cast/src/annexb.fn",  "sinty-cast/src/bits.fn",
+            "sinty-cast/src/convert.fn",     "sinty-cast/src/encoder.fn",           "sinty-cast/src/headers.fn", "sinty-cast/src/transport.fn",
+            "sinty-cast/src/wayland.fn",     "protocols/wlr-screencopy-unstable-v1.xml",
         };
         const release = switch (optimize) {
             .Debug => "-O0 -g",
@@ -586,7 +592,7 @@ pub fn build(b: *std.Build) void {
             .{ .step = "cast-hwtest", .name = "sinty-cast-hwtest", .description = "check the hardware H.264 encoder" },
         };
         for (targets) |artifact| {
-            const build_cast = b.addSystemCommand(&.{ "make", "-C", "cast", artifact.step });
+            const build_cast = b.addSystemCommand(&.{ "make", "-C", "sinty-cast", artifact.step });
             build_cast.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
             build_cast.addArg(b.fmt("CFLAGS={s}", .{release}));
             nativeTarget(b, build_cast, target);
@@ -596,11 +602,11 @@ pub fn build(b: *std.Build) void {
             b.step(artifact.step, artifact.description).dependOn(&exe.step);
             if (!std.mem.eql(u8, artifact.step, "cast-hwtest")) b.getInstallStep().dependOn(&exe.step);
         }
-        const test_cast = b.addSystemCommand(&.{ "make", "-C", "cast", "test" });
+        const test_cast = b.addSystemCommand(&.{ "make", "-C", "sinty-cast", "test" });
         test_cast.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
         _ = test_cast.addPrefixedOutputDirectoryArg("BUILD_DIR=", "cast-test");
         for (cast_files) |file| test_cast.addFileInput(b.path(file));
-        test_cast.addFileInput(b.path("cast/tests/cast.fn"));
+        test_cast.addFileInput(b.path("sinty-cast/tests/cast.fn"));
         b.step("cast-test", "test the output capture encoder").dependOn(&test_cast.step);
     }
 
@@ -632,17 +638,18 @@ pub fn build(b: *std.Build) void {
         b.step("tagdata", "build the tag table extractor").dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
     {
-        const run = b.addSystemCommand(&.{ "make", "-C", "mediad", "playfeed" });
+        const run = b.addSystemCommand(&.{ "make", "-C", "sinty-mediad", "playfeed" });
         run.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
         nativeTarget(b, run, target);
         const inputs = [_][]const u8{
-            "mediad/Makefile",                 "mediad/playfeed.fn",                   "mediad/playfeed.c",
-            "tools/foundation-cc.sh",          "mediad/foundation/foundation.package", "mediad/foundation/foundation.lock",
-            "mediad/foundation/src/wire.fn",   "mediad/foundation/src/requests.fn",    "mediad/foundation/src/packets.fn",
-            "mediad/foundation/src/unix.fn",   "mediad/foundation/native/memory.c",    "mediad/foundation/native/unix.c",
-            "mediad/foundation/native/wire.c", "mediad/foundation/native/wire.h",
+            "sinty-mediad/Makefile", "playfeed/src/main.fn",
+            "playfeed/native/playfeed.c", "tools/foundation-cc.sh",
+            "playfeed/foundation.package", "playfeed/foundation.lock",
+            "sinty-mediad/native/memory.c", "sinty-mediad/native/unix.c",
+            "sinty-mediad/native/wire.c", "sinty-mediad/native/wire.h",
         };
         for (inputs) |file| run.addFileInput(b.path(file));
+        for (media_wire_inputs) |file| run.addFileInput(b.path(file));
         const dir = run.addPrefixedOutputDirectoryArg("BUILD_DIR=", "playfeed");
         const inst = b.addInstallBinFile(dir.path(b, "bin/playfeed"), "playfeed");
         b.step("playfeed", "build the media service player client").dependOn(&inst.step);

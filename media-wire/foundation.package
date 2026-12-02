@@ -1,8 +1,6 @@
 format foundation.package/v1
-name sinty.media
+name sinty.media.wire
 version 0.1.0
 language 1
 fcs standard
 source src
-native_library c
-native_name sinty_media_plugin

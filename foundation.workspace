@@ -1,0 +1,11 @@
+format foundation.workspace/v1
+member gst-allocators gst-allocators library
+member gst-controller gst-controller library
+member gst-fft gst-fft library
+member gst-net gst-net library
+member gst-riff gst-riff library
+member media-wire media-wire library
+member playfeed playfeed
+member sinty-cast sinty-cast
+member sinty-mediad sinty-mediad
+member sintymedia sintymedia library

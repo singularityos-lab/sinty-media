@@ -5,7 +5,7 @@ CFLAGS ?= -O2
 out := $(abspath $(BUILD_DIR))
 core := $(out)/lib/libsinty_allocators.a
 sources := $(wildcard src/*.fn) foundation.package foundation.lock
-linker := ../../../tools/foundation-cc.sh
+linker := ../tools/foundation-cc.sh
 
 .PHONY: all check
 

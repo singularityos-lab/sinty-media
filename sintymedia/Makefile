@@ -5,38 +5,35 @@ CFLAGS ?= -O2
 PKG_CONFIG ?= pkg-config
 
 out := $(abspath $(BUILD_DIR))
-common := ../../mediad/foundation
-project := $(out)/foundation
-manifests := foundation/foundation.package foundation/foundation.lock
-shared := $(addprefix $(common)/src/,wire.fn requests.fn packets.fn unix.fn sync.fn)
-sources := $(wildcard foundation/src/*.fn) $(shared)
+common := ../sinty-mediad
+project := $(CURDIR)
+wire := ../media-wire
+sources := $(wildcard src/*.fn $(wire)/src/*.fn) foundation.package foundation.lock \
+	$(wire)/foundation.package $(wire)/foundation.lock
 common_objects := $(addprefix $(out)/,gst.o memory.o unix.o wire.o)
 objects := $(out)/plugin.o $(out)/state.o $(common_objects)
 core := $(out)/core/lib/libsinty_media_plugin.a
 libs := gstreamer-base-1.0 gstreamer-app-1.0 gstreamer-allocators-1.0
-linker := ../../tools/foundation-cc.sh
-exports := foundation/native/exports.map
+linker := ../tools/foundation-cc.sh
+exports := native/exports.map
 
 .PHONY: all check
 
 all: $(out)/libgstsintymedia.so
 
-check: $(project)/foundation.package
+check:
 	$(FOUNDATION) lint "$(project)"
 
-$(project)/foundation.package: $(manifests) $(sources) Makefile
-	mkdir -p "$(project)/src"
-	cp $(manifests) "$(project)/"
-	cp $(sources) "$(project)/src/"
+$(core): $(sources) $(linker) Makefile
+	SINTY_NATIVE_CC="$(CC)" SINTY_NATIVE_FLAGS="$(CPPFLAGS) $(CFLAGS)" \
+		SINTY_NATIVE_LIBS="" SINTY_NATIVE_OBJECTS="" FOUNDATION_C_COMPILER="$(abspath $(linker))" \
+		FOUNDATION_ARCHIVER="$(AR)" $(FOUNDATION) build-library "$(project)" -o "$(out)/core" --kind static --pic --backend c
 
-$(core): $(project)/foundation.package $(linker)
-	SINTY_NATIVE_CC="$(CC)" SINTY_NATIVE_FLAGS="$(CPPFLAGS) $(CFLAGS)" 		SINTY_NATIVE_LIBS="" SINTY_NATIVE_OBJECTS="" 		FOUNDATION_C_COMPILER="$(abspath $(linker))" FOUNDATION_ARCHIVER="$(AR)" 		$(FOUNDATION) build-library "$(project)" -o "$(out)/core" --kind static --pic --backend c
-
-$(out)/plugin.o: foundation/native/plugin.c $(CONFIG_HEADER) Makefile
+$(out)/plugin.o: native/plugin.c $(CONFIG_HEADER) Makefile
 	mkdir -p "$(@D)"
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -fPIC 		$(if $(CONFIG_HEADER),-include "$(CONFIG_HEADER)") 		$$($(PKG_CONFIG) --cflags $(libs)) -c "$<" -o "$@"
 
-$(out)/state.o: foundation/native/state.c Makefile
+$(out)/state.o: native/state.c Makefile
 	mkdir -p "$(@D)"
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -fPIC -c "$<" -o "$@"
 

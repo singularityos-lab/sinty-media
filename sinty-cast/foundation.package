@@ -6,3 +6,4 @@ fcs standard
 source src
 native_library c
 native_name sinty_cast
+test_source tests

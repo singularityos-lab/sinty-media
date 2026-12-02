@@ -1,0 +1,9 @@
+format foundation.package/v1
+name sinty.media
+version 0.1.0
+language 1
+fcs standard
+source src
+native_library c
+native_name sinty_media_wire
+dependency sinty.media.wire 0.1.0 path ../media-wire

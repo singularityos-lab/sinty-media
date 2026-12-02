@@ -1,0 +1,5 @@
+format foundation.lock/v1
+root sinty.media.playfeed 0.1.0
+target linux
+package sinty.media.wire 0.1.0 sha256:fdfecfddc6c513a85b48b4d9dffa432e98e28a29bb6303ee0b394da2ccc0a251 path ../media-wire
+edge sinty.media.playfeed sinty.media.wire
