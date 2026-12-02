@@ -10,7 +10,7 @@ struct ObjectTypeCallbacks {
     InstanceInit extern c fn(*void, *void) void
 }
 
-extern c fn bindingLayout(index u32) *const ObjectTypeLayout as sinty_controller_binding_layout
+extern c fn typeLayout(index u32) *const ObjectTypeLayout as sinty_controller_type_layout
 extern c fn bindingParentType() usize as gst_control_binding_get_type
 extern c fn debugCategory(name *const u8, color u32, description *const u8) *void
     as sinty_controller_debug_category
@@ -35,13 +35,26 @@ extern c fn proxyClassInit(class *void, data *void) void as sinty_controller_pro
 extern c fn proxyInstanceInit(instance *void, class *void) void
     as sinty_controller_proxy_instance_init
 
+fn registerControllerObject(
+    index u32,
+    parent usize,
+    name *const u8,
+    hooks ObjectTypeCallbacks,
+    flags u32
+) usize {
+    // SAFETY: the name, size descriptor and hooks have static lifetime.
+    unsafe {
+        const layout = *typeLayout(index)
+        return registerObjectType(parent, internStaticTypeName(name), layout.ClassSize,
+            hooks.ClassInit, layout.InstanceSize, hooks.InstanceInit, flags)
+    }
+}
+
 fn defineBindingType(index u32, name *const u8, category *const u8, hooks ObjectTypeCallbacks)
     usize {
     // SAFETY: the native layout and initialization callbacks live for the process.
     unsafe {
-        const layout = *bindingLayout(index)
-        const typ = registerObjectType(bindingParentType(), internStaticTypeName(name),
-            layout.ClassSize, hooks.ClassInit, layout.InstanceSize, hooks.InstanceInit, 0)
+        const typ = registerControllerObject(index, bindingParentType(), name, hooks, 0)
         if !isNull(category) {
             discard debugCategory(category, 0,
                 cString("dynamic parameter control source attachment"))

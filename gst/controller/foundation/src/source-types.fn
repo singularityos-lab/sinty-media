@@ -1,0 +1,109 @@
+package sinty.controller
+
+struct SourcePrivateLayout {
+    Offset *i32
+    Size usize
+}
+
+struct SourceType {
+    Parent usize
+    Name *const u8
+    Category *const u8
+    Description *const u8
+    Hooks ObjectTypeCallbacks
+    Flags u32 = 0
+}
+
+extern c fn timedType() usize as gst_timed_value_control_source_get_type
+extern c fn sourcePrivateLayout(index u32) *const SourcePrivateLayout
+    as sinty_controller_source_private_layout
+extern c fn addInstancePrivate(typ usize, size usize) i32 as g_type_add_instance_private
+extern c fn timedClassInit(class *void, data *void) void as sinty_controller_timed_class_init
+extern c fn timedInstanceInit(instance *void, class *void) void
+    as sinty_controller_timed_instance_init
+extern c fn interpolationClassInit(class *void, data *void) void
+    as sinty_controller_interp_class_init
+extern c fn interpolationInstanceInit(instance *void, class *void) void
+    as sinty_controller_interp_instance_init
+extern c fn triggerClassInit(class *void, data *void) void
+    as sinty_controller_trigger_class_init
+extern c fn triggerInstanceInit(instance *void, class *void) void
+    as sinty_controller_trigger_instance_init
+extern c fn lfoClassInit(class *void, data *void) void as sinty_controller_lfo_class_init
+extern c fn lfoInstanceInit(instance *void, class *void) void
+    as sinty_controller_lfo_instance_init
+
+fn defineSourceType(index u32, definition SourceType) usize {
+    // SAFETY: class metadata and private slots are process-lifetime native storage.
+    unsafe {
+        const typ = registerControllerObject(index + 3, definition.Parent, definition.Name,
+            definition.Hooks, definition.Flags)
+        const layout = *sourcePrivateLayout(index)
+        const offset = layout.Offset
+        if !isNull(offset) { *offset = addInstancePrivate(typ, layout.Size) }
+        discard debugCategory(definition.Category, 0, definition.Description)
+        return typ
+    }
+}
+
+extern c fn DefineTimedType() usize as sinty_controller_define_timed_type {
+    // SAFETY: all names are process-lifetime C strings.
+    unsafe {
+        const abstractFlag u32 = 16
+        return defineSourceType(0, SourceType {
+            Parent = gstSourceType()
+            Name = cString("GstTimedValueControlSource")
+            Category = cString("timedvaluecontrolsource")
+            Description = cString("timed value control source base class")
+            Hooks = ObjectTypeCallbacks {
+                ClassInit = timedClassInit InstanceInit = timedInstanceInit
+            }
+            Flags = abstractFlag
+        })
+    }
+}
+
+extern c fn DefineInterpolationType() usize as sinty_controller_define_interp_type {
+    // SAFETY: all names are process-lifetime C strings.
+    unsafe {
+        return defineSourceType(1, SourceType {
+            Parent = timedType()
+            Name = cString("GstInterpolationControlSource")
+            Category = cString("interpolation control source")
+            Description = cString("timeline value interpolating control source")
+            Hooks = ObjectTypeCallbacks {
+                ClassInit = interpolationClassInit InstanceInit = interpolationInstanceInit
+            }
+        })
+    }
+}
+
+extern c fn DefineTriggerType() usize as sinty_controller_define_trigger_type {
+    // SAFETY: all names are process-lifetime C strings.
+    unsafe {
+        return defineSourceType(2, SourceType {
+            Parent = timedType()
+            Name = cString("GstTriggerControlSource")
+            Category = cString("trigger control source")
+            Description = cString("timeline value trigger control source")
+            Hooks = ObjectTypeCallbacks {
+                ClassInit = triggerClassInit InstanceInit = triggerInstanceInit
+            }
+        })
+    }
+}
+
+extern c fn DefineLfoType() usize as sinty_controller_define_lfo_type {
+    // SAFETY: all names are process-lifetime C strings.
+    unsafe {
+        return defineSourceType(3, SourceType {
+            Parent = gstSourceType()
+            Name = cString("GstLFOControlSource")
+            Category = cString("lfo control source")
+            Description = cString("low frequency oscillator control source")
+            Hooks = ObjectTypeCallbacks {
+                ClassInit = lfoClassInit InstanceInit = lfoInstanceInit
+            }
+        })
+    }
+}

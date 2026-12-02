@@ -12,14 +12,6 @@ const Timed = c.GstTimedValueControlSource;
 const NONE: u64 = std.math.maxInt(u64);
 const NAN = std.math.nan(f64);
 
-var timed_once: gtype.Once = .{};
-var interp_once: gtype.Once = .{};
-var trigger_once: gtype.Once = .{};
-var lfo_once: gtype.Once = .{};
-var point_once: gtype.Once = .{};
-var mode_once: gtype.Once = .{};
-var wave_once: gtype.Once = .{};
-
 var timed_parent: ?*c.GObjectClass = null;
 var lfo_parent: ?*c.GObjectClass = null;
 var interp_offset: c.gint = 0;
@@ -64,41 +56,13 @@ extern fn sinty_controller_lfo_sample(c.gint, *Lfo, *c.GMutex, *const LfoPriv, u
 extern fn sinty_controller_lfo_array(c.gint, *Lfo, *c.GMutex, *const LfoPriv, u64, u64, c.guint, [*c]f64) c.gboolean;
 extern fn sinty_controller_lfo_period(f64) u64;
 
-extern fn sinty_controller_register_control_point() c.GType;
-
-pub export fn gst_control_point_get_type() c.GType {
-    return point_once.get(struct {
-        fn f() c.GType {
-            return sinty_controller_register_control_point();
-        }
-    }.f);
-}
-
-extern fn sinty_controller_register_interpolation_mode([*]c.GEnumValue) c.GType;
-extern fn sinty_controller_register_lfo_waveform([*]c.GEnumValue) c.GType;
+extern fn gst_control_point_get_type() c.GType;
+extern fn gst_interpolation_mode_get_type() c.GType;
+extern fn gst_lfo_waveform_get_type() c.GType;
+extern fn gst_timed_value_control_source_get_type() c.GType;
 extern fn sinty_controller_install_interpolation_properties(*c.GObjectClass, c.GType) void;
 extern fn sinty_controller_install_trigger_properties(*c.GObjectClass) void;
 extern fn sinty_controller_install_lfo_properties(*c.GObjectClass, c.GType) void;
-
-pub export fn gst_interpolation_mode_get_type() c.GType {
-    return mode_once.get(struct {
-        var values: [5]c.GEnumValue = undefined;
-
-        fn f() c.GType {
-            return sinty_controller_register_interpolation_mode(&values);
-        }
-    }.f);
-}
-
-pub export fn gst_lfo_waveform_get_type() c.GType {
-    return wave_once.get(struct {
-        var values: [6]c.GEnumValue = undefined;
-
-        fn f() c.GType {
-            return sinty_controller_register_lfo_waveform(&values);
-        }
-    }.f);
-}
 
 fn isTimed(p: anytype) bool {
     return gtype.instanceOf(p, gst_timed_value_control_source_get_type());
@@ -182,7 +146,7 @@ pub export fn gst_timed_value_control_invalidate_cache(s: [*c]Timed) void {
     s.*.valid_cache = 0;
 }
 
-fn timedInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_timed_instance_init(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     const s: *Timed = @ptrCast(@alignCast(inst));
     c.g_mutex_init(&s.lock);
 }
@@ -196,7 +160,7 @@ fn timedFinalize(o: [*c]c.GObject) callconv(.c) void {
     timed_parent.?.finalize.?(o);
 }
 
-fn timedClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_timed_class_init(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     timed_parent = @ptrCast(@alignCast(c.g_type_class_peek_parent(k)));
     const gc: *c.GObjectClass = @ptrCast(@alignCast(k));
     const t = @as(*c.GTypeClass, @ptrCast(@alignCast(k))).g_type;
@@ -204,16 +168,6 @@ fn timedClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     signals[VALUE_ADDED] = c.g_signal_new("value-added", t, c.G_SIGNAL_RUN_FIRST, 0, null, null, null, c.G_TYPE_NONE, 1, gst_control_point_get_type());
     signals[VALUE_REMOVED] = c.g_signal_new("value-removed", t, c.G_SIGNAL_RUN_FIRST, 0, null, null, null, c.G_TYPE_NONE, 1, gst_control_point_get_type());
     gc.finalize = timedFinalize;
-}
-
-pub export fn gst_timed_value_control_source_get_type() c.GType {
-    return timed_once.get(struct {
-        fn f() c.GType {
-            const t = gtype.object(c.gst_control_source_get_type, "GstTimedValueControlSource", c.GstTimedValueControlSourceClass, Timed, timedClassInit, timedInit, c.G_TYPE_FLAG_ABSTRACT);
-            _ = c._gst_debug_category_new("timedvaluecontrolsource", 0, "timed value control source base class");
-            return t;
-        }
-    }.f);
 }
 
 const Mode = enum { none, linear, cubic, mono };
@@ -286,7 +240,7 @@ fn setMode(s: *c.GstInterpolationControlSource, mode: c.gint) void {
     sinty_controller_configure_interpolation(&setup, &interpolation_callbacks, mode);
 }
 
-fn interpInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_interp_instance_init(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     const s: *c.GstInterpolationControlSource = @ptrCast(@alignCast(inst));
     s.priv = @ptrCast(interpPriv(s));
     setMode(s, c.GST_INTERPOLATION_MODE_NONE);
@@ -306,25 +260,13 @@ fn interpGet(o: [*c]c.GObject, id: c.guint, v: [*c]c.GValue, spec: [*c]c.GParamS
     } else check.warnInvalid(o, id, spec, "../libs/gst/controller/gstinterpolationcontrolsource.c", 723);
 }
 
-fn interpClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_interp_class_init(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     c.g_type_class_adjust_private_offset(k, &interp_offset);
     const gc: *c.GObjectClass = @ptrCast(@alignCast(k));
     gc.set_property = interpSet;
     gc.get_property = interpGet;
     sinty_controller_install_interpolation_properties(gc, gst_interpolation_mode_get_type());
 }
-
-pub export fn gst_interpolation_control_source_get_type() c.GType {
-    return interp_once.get(struct {
-        fn f() c.GType {
-            const t = gtype.object(gst_timed_value_control_source_get_type, "GstInterpolationControlSource", c.GstInterpolationControlSourceClass, c.GstInterpolationControlSource, interpClassInit, interpInit, 0);
-            interp_offset = c.g_type_add_instance_private(t, @sizeOf(InterpPriv));
-            _ = c._gst_debug_category_new("interpolation control source", 0, "timeline value interpolating control source");
-            return t;
-        }
-    }.f);
-}
-
 
 const TriggerPriv = extern struct { tolerance: i64 };
 
@@ -347,7 +289,7 @@ fn triggerArray(cs: [*c]Source, ts: c.GstClockTime, interval: c.GstClockTime, n:
     return sinty_controller_trigger_array(s.values, triggerPriv(s).tolerance, ts, interval, n, values, NAN);
 }
 
-fn triggerInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_trigger_instance_init(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     const s: *c.GstTriggerControlSource = @ptrCast(@alignCast(inst));
     s.priv = @ptrCast(triggerPriv(s));
     const cs: *Source = @ptrCast(@alignCast(inst));
@@ -370,25 +312,13 @@ fn triggerGetProp(o: [*c]c.GObject, id: c.guint, v: [*c]c.GValue, spec: [*c]c.GP
     } else check.warnInvalid(o, id, spec, "../libs/gst/controller/gsttriggercontrolsource.c", 245);
 }
 
-fn triggerClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_trigger_class_init(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     c.g_type_class_adjust_private_offset(k, &trigger_offset);
     const gc: *c.GObjectClass = @ptrCast(@alignCast(k));
     gc.set_property = triggerSet;
     gc.get_property = triggerGetProp;
     sinty_controller_install_trigger_properties(gc);
 }
-
-pub export fn gst_trigger_control_source_get_type() c.GType {
-    return trigger_once.get(struct {
-        fn f() c.GType {
-            const t = gtype.object(gst_timed_value_control_source_get_type, "GstTriggerControlSource", c.GstTriggerControlSourceClass, c.GstTriggerControlSource, triggerClassInit, triggerInit, 0);
-            trigger_offset = c.g_type_add_instance_private(t, @sizeOf(TriggerPriv));
-            _ = c._gst_debug_category_new("trigger control source", 0, "timeline value trigger control source");
-            return t;
-        }
-    }.f);
-}
-
 
 const LfoPriv = extern struct {
     waveform: c.GstLFOWaveform,
@@ -398,6 +328,22 @@ const LfoPriv = extern struct {
     amplitude: f64,
     offset: f64,
 };
+
+const SourcePrivateLayout = extern struct {
+    offset: ?*c.gint,
+    size: usize,
+};
+
+const source_private_layouts = [_]SourcePrivateLayout{
+    .{ .offset = null, .size = 0 },
+    .{ .offset = &interp_offset, .size = @sizeOf(InterpPriv) },
+    .{ .offset = &trigger_offset, .size = @sizeOf(TriggerPriv) },
+    .{ .offset = &lfo_offset, .size = @sizeOf(LfoPriv) },
+};
+
+pub export fn sinty_controller_source_private_layout(index: c.guint) *const SourcePrivateLayout {
+    return &source_private_layouts[index];
+}
 
 comptime {
     std.debug.assert(@offsetOf(LfoPriv, "frequency") == 8);
@@ -460,7 +406,7 @@ fn setWave(s: *Lfo, w: c.gint) bool {
     return true;
 }
 
-fn lfoInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_lfo_instance_init(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     const s: *Lfo = @ptrCast(@alignCast(inst));
     s.priv = @ptrCast(lfoPriv(s));
     const p = lfoPriv(s);
@@ -532,7 +478,7 @@ fn lfoGet(o: [*c]c.GObject, id: c.guint, v: [*c]c.GValue, spec: [*c]c.GParamSpec
     }
 }
 
-fn lfoClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_lfo_class_init(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     lfo_parent = @ptrCast(@alignCast(c.g_type_class_peek_parent(k)));
     c.g_type_class_adjust_private_offset(k, &lfo_offset);
     const gc: *c.GObjectClass = @ptrCast(@alignCast(k));
@@ -540,15 +486,4 @@ fn lfoClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     gc.set_property = lfoSet;
     gc.get_property = lfoGet;
     sinty_controller_install_lfo_properties(gc, gst_lfo_waveform_get_type());
-}
-
-pub export fn gst_lfo_control_source_get_type() c.GType {
-    return lfo_once.get(struct {
-        fn f() c.GType {
-            const t = gtype.object(c.gst_control_source_get_type, "GstLFOControlSource", c.GstLFOControlSourceClass, Lfo, lfoClassInit, lfoInit, 0);
-            lfo_offset = c.g_type_add_instance_private(t, @sizeOf(LfoPriv));
-            _ = c._gst_debug_category_new("lfo control source", 0, "low frequency oscillator control source");
-            return t;
-        }
-    }.f);
 }

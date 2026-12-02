@@ -169,7 +169,7 @@ pub fn build(b: *std.Build) void {
         "src/binding-types.fn", "src/binding-values.fn",
         "src/boxed-point.fn", "src/configure.fn", "src/constructors.fn",
         "src/conversion.fn", "src/direct.fn", "src/enums.fn", "src/math.fn", "src/points.fn",
-        "src/properties.fn", "src/proxy.fn", "src/sampling.fn", "src/spline.fn",
+        "src/properties.fn", "src/proxy.fn", "src/sampling.fn", "src/source-types.fn", "src/spline.fn",
     };
     for (controller_inputs) |file|
         controller_build.addFileInput(b.path(b.pathJoin(&.{ controller_path, file })));
@@ -201,6 +201,7 @@ pub fn build(b: *std.Build) void {
             root.addObjectFile(controller_out.path(b, "lib/libsinty_controller.a"));
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/math.c") });
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/binding.c") });
+            root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/types.c") });
         }
         const lib = b.addLibrary(.{
             .name = l.name,
@@ -241,6 +242,7 @@ pub fn build(b: *std.Build) void {
             tm.addObjectFile(controller_out.path(b, "lib/libsinty_controller.a"));
             tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/math.c") });
             tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/binding.c") });
+            tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/types.c") });
         }
         const t = b.addTest(.{ .root_module = tm, .use_llvm = true });
         if (fft or controller) t.lto = .thin;
