@@ -166,6 +166,7 @@ pub fn build(b: *std.Build) void {
     const controller_inputs = [_][]const u8{
         "Makefile", "foundation.package", "foundation.lock",
         "src/argb.fn", "src/binding-constructors.fn", "src/binding-properties.fn",
+        "src/binding-values.fn",
         "src/boxed-point.fn", "src/configure.fn", "src/constructors.fn",
         "src/conversion.fn", "src/direct.fn", "src/enums.fn", "src/math.fn", "src/points.fn",
         "src/properties.fn", "src/proxy.fn", "src/sampling.fn", "src/spline.fn",

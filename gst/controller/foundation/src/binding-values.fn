@@ -1,0 +1,64 @@
+package sinty.controller
+
+struct ValueConverters {
+    Write extern c fn(*void, f64, *void) void
+    Box extern c fn(*void, f64, *void) void
+}
+
+struct PropertyConverters {
+    Type usize
+    Size i32
+    Relative ValueConverters
+    Absolute ValueConverters
+}
+
+struct ConverterSetup {
+    Spec **void
+    ValueType usize
+    Current *void
+    Size *i32
+    Absolute i32
+    Callbacks *ValueConverters
+}
+
+extern c fn baseValueType(typ usize) usize as g_type_fundamental
+
+extern c fn ConfigureDirectValue(
+    setup *const ConverterSetup,
+    converters *const PropertyConverters,
+    count usize
+) void as sinty_controller_configure_direct_value {
+    // SAFETY: the constructor owns the property and all output slots.
+    unsafe {
+        const state = *setup
+        const spec = state.Spec
+        if isNull(*spec) return
+        discard initializeValue(state.Current, state.ValueType)
+        const typ = baseValueType(state.ValueType)
+        var i usize = 0
+        while i < count {
+            const converter = *(converters + i)
+            if converter.Type == typ {
+                *state.Size = converter.Size
+                *state.Callbacks = if state.Absolute != 0 { converter.Absolute }
+                    else { converter.Relative }
+                return
+            }
+            i += 1
+        }
+        *spec = null<*void>()
+    }
+}
+
+extern c fn ConfigureArgbValue(spec **void, typ usize, current *void, uintType usize)
+    void as sinty_controller_configure_argb_value {
+    // SAFETY: the constructor owns the property slot and current value.
+    unsafe {
+        if isNull(*spec) return
+        if typ == uintType {
+            discard initializeValue(current, typ)
+        } else {
+            *spec = null<*void>()
+        }
+    }
+}

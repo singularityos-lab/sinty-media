@@ -108,52 +108,74 @@ fn enumV(self: [*c]Direct, s: f64, d: c.gpointer) callconv(.c) void {
     p.* = enumIndex(self, s);
 }
 
-fn install(self: *Direct, comptime C: type, size: c.gint) void {
-    if (self.ABI.abi.want_absolute != 0) {
-        self.convert_g_value = C.absGvalue;
-        self.convert_value = C.absValue;
-    } else {
-        self.convert_g_value = C.gvalue;
-        self.convert_value = C.value;
-    }
-    self.byte_size = size;
+const ValueConverters = extern struct {
+    write: c.GstDirectControlBindingConvertValue,
+    box: c.GstDirectControlBindingConvertGValue,
+};
+
+comptime {
+    if (@offsetOf(Direct, "convert_g_value") - @offsetOf(Direct, "convert_value") !=
+        @offsetOf(ValueConverters, "box")) @compileError("Unexpected value converter layout");
 }
+
+const PropertyConverters = extern struct {
+    value_type: c.GType,
+    size: c.gint,
+    relative: ValueConverters,
+    absolute: ValueConverters,
+};
+
+fn propertyConverters(typ: c.GType, size: c.gint, comptime C: type) PropertyConverters {
+    return .{
+        .value_type = typ,
+        .size = size,
+        .relative = .{ .write = C.value, .box = C.gvalue },
+        .absolute = .{ .write = C.absValue, .box = C.absGvalue },
+    };
+}
+
+fn fixedConverters(typ: c.GType, size: c.gint, pair: ValueConverters) PropertyConverters {
+    return .{ .value_type = typ, .size = size, .relative = pair, .absolute = pair };
+}
+
+const converters = [_]PropertyConverters{
+    propertyConverters(c.G_TYPE_INT, 4, Conv(c.gint, c.GParamSpecInt, c.g_value_set_int)),
+    propertyConverters(c.G_TYPE_UINT, 4, Conv(c.guint, c.GParamSpecUInt, c.g_value_set_uint)),
+    propertyConverters(c.G_TYPE_LONG, 8, Conv(c.glong, c.GParamSpecLong, c.g_value_set_long)),
+    propertyConverters(c.G_TYPE_ULONG, 8, Conv(c.gulong, c.GParamSpecULong, c.g_value_set_ulong)),
+    propertyConverters(c.G_TYPE_INT64, 8, Conv(c.gint64, c.GParamSpecInt64, c.g_value_set_int64)),
+    propertyConverters(c.G_TYPE_UINT64, 8, Conv(c.guint64, c.GParamSpecUInt64, c.g_value_set_uint64)),
+    propertyConverters(c.G_TYPE_FLOAT, 4, Conv(f32, c.GParamSpecFloat, c.g_value_set_float)),
+    propertyConverters(c.G_TYPE_DOUBLE, 8, Conv(f64, c.GParamSpecDouble, c.g_value_set_double)),
+    fixedConverters(c.G_TYPE_BOOLEAN, @sizeOf(c.gboolean), .{ .write = boolV, .box = boolG }),
+    fixedConverters(c.G_TYPE_ENUM, @sizeOf(c.gint), .{ .write = enumV, .box = enumG }),
+};
+
+const ConverterSetup = extern struct {
+    spec: *[*c]c.GParamSpec,
+    value_type: c.GType,
+    current: *c.GValue,
+    size: *c.gint,
+    absolute: c.gboolean,
+    callbacks: *ValueConverters,
+};
+
+extern fn sinty_controller_configure_direct_value(*const ConverterSetup, [*]const PropertyConverters, usize) void;
+extern fn sinty_controller_configure_argb_value(*[*c]c.GParamSpec, c.GType, *c.GValue, c.GType) void;
 
 fn directConstructor(t: c.GType, n: c.guint, params: [*c]c.GObjectConstructParam) callconv(.c) [*c]c.GObject {
     const o = direct_parent.?.constructor.?(t, n, params);
     const self: *Direct = @ptrCast(@alignCast(o));
     const b = bind(self);
-    if (b.pspec != null) {
-        var ty = b.pspec.*.value_type;
-        var base = ty;
-        _ = c.g_value_init(&self.cur_value, ty);
-        while (true) {
-            ty = c.g_type_parent(ty);
-            if (ty == 0) break;
-            base = ty;
-        }
-        switch (base) {
-            c.G_TYPE_INT => install(self, Conv(c.gint, c.GParamSpecInt, c.g_value_set_int), 4),
-            c.G_TYPE_UINT => install(self, Conv(c.guint, c.GParamSpecUInt, c.g_value_set_uint), 4),
-            c.G_TYPE_LONG => install(self, Conv(c.glong, c.GParamSpecLong, c.g_value_set_long), 8),
-            c.G_TYPE_ULONG => install(self, Conv(c.gulong, c.GParamSpecULong, c.g_value_set_ulong), 8),
-            c.G_TYPE_INT64 => install(self, Conv(c.gint64, c.GParamSpecInt64, c.g_value_set_int64), 8),
-            c.G_TYPE_UINT64 => install(self, Conv(c.guint64, c.GParamSpecUInt64, c.g_value_set_uint64), 8),
-            c.G_TYPE_FLOAT => install(self, Conv(f32, c.GParamSpecFloat, c.g_value_set_float), 4),
-            c.G_TYPE_DOUBLE => install(self, Conv(f64, c.GParamSpecDouble, c.g_value_set_double), 8),
-            c.G_TYPE_BOOLEAN => {
-                self.convert_g_value = boolG;
-                self.convert_value = boolV;
-                self.byte_size = @sizeOf(c.gboolean);
-            },
-            c.G_TYPE_ENUM => {
-                self.convert_g_value = enumG;
-                self.convert_value = enumV;
-                self.byte_size = @sizeOf(c.gint);
-            },
-            else => b.pspec = null,
-        }
-    }
+    const setup: ConverterSetup = .{
+        .spec = &b.pspec,
+        .value_type = if (b.pspec != null) b.pspec.*.value_type else 0,
+        .current = &self.cur_value,
+        .size = &self.byte_size,
+        .absolute = self.ABI.abi.want_absolute,
+        .callbacks = @ptrCast(&self.convert_value),
+    };
+    sinty_controller_configure_direct_value(&setup, &converters, converters.len);
     return o;
 }
 
@@ -307,11 +329,8 @@ fn argbConstructor(t: c.GType, n: c.guint, params: [*c]c.GObjectConstructParam) 
     const o = argb_parent.?.constructor.?(t, n, params);
     const self: *Argb = @ptrCast(@alignCast(o));
     const b = bind(self);
-    if (b.pspec != null) {
-        if (b.pspec.*.value_type != c.G_TYPE_UINT) {
-            b.pspec = null;
-        } else _ = c.g_value_init(&self.cur_value, c.G_TYPE_UINT);
-    }
+    const typ = if (b.pspec != null) b.pspec.*.value_type else 0;
+    sinty_controller_configure_argb_value(&b.pspec, typ, &self.cur_value, c.G_TYPE_UINT);
     return o;
 }
 
