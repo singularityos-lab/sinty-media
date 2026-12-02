@@ -188,7 +188,7 @@ pub fn build(b: *std.Build) void {
         nativeTarget(b, net_build, target);
     const net_inputs = [_][]const u8{
         "Makefile", "foundation.package", "foundation.lock",
-        "src/meta.fn", "src/ntp.fn", "src/packet.fn", "src/qos.fn",
+        "src/meta.fn", "src/ntp.fn", "src/packet.fn", "src/provider.fn", "src/qos.fn",
     };
     for (net_inputs) |file|
         net_build.addFileInput(b.path(b.pathJoin(&.{ net_path, file })));
@@ -229,6 +229,7 @@ pub fn build(b: *std.Build) void {
             root.addObjectFile(net_out.path(b, "lib/libsinty_net.a"));
             root.addCSourceFile(.{ .file = b.path(net_path ++ "/native/socket.c") });
             root.addCSourceFile(.{ .file = b.path(net_path ++ "/native/meta.c") });
+            root.addCSourceFile(.{ .file = b.path(net_path ++ "/native/provider.c") });
         }
         const lib = b.addLibrary(.{
             .name = l.name,
@@ -274,6 +275,7 @@ pub fn build(b: *std.Build) void {
             tm.addObjectFile(net_out.path(b, "lib/libsinty_net.a"));
             tm.addCSourceFile(.{ .file = b.path(net_path ++ "/native/socket.c") });
             tm.addCSourceFile(.{ .file = b.path(net_path ++ "/native/meta.c") });
+            tm.addCSourceFile(.{ .file = b.path(net_path ++ "/native/provider.c") });
         }
         const t = b.addTest(.{ .root_module = tm, .use_llvm = true });
         if (fft or net) t.lto = .thin;

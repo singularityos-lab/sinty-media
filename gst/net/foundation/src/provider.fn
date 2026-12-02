@@ -1,0 +1,399 @@
+package sinty.net
+
+struct ProviderState {
+    Address *u8
+    Port i32
+    Dscp i32
+    Thread *void
+    Clock *void
+    Active i32
+    Socket *void
+    Cancel *void
+    MadeCancelFd i32
+}
+
+extern c fn registerProvider(name *const u8, debug *const u8, description *const u8) usize
+    as sinty_net_register_provider
+extern c fn constructProvider(clock *void, address *const u8, port i32) *void
+    as sinty_net_construct_provider
+extern c fn clockType() usize as gst_clock_get_type
+extern c fn sinkObject(object *void) *void as g_object_ref_sink
+extern c fn releaseObject(object *void) void as g_object_unref
+extern c fn releaseGstObject(object *void) void as gst_object_unref
+extern c fn duplicateText(text *const u8) *u8 as g_strdup
+extern c fn compareText(a *const u8, b *const u8) i32 as g_strcmp0
+extern c fn providerNotify(owner *void, name *const u8) void as g_object_notify
+extern c fn parseInetAddress(address *const u8) *void as g_inet_address_new_from_string
+extern c fn anyInetAddress() *void as sinty_net_any_provider_address
+extern c fn inetEndpoint(address *void, port u16) *void as g_inet_socket_address_new
+extern c fn boundEndpoint(socket *void, error **void) *void as g_socket_get_local_address
+extern c fn endpointPort(endpoint *void) u16 as g_inet_socket_address_get_port
+extern c fn endpointAddress(endpoint *void) *void as g_inet_socket_address_get_address
+extern c fn inetText(address *void) *u8 as g_inet_address_to_string
+extern c fn openProviderSocket(address *void, &failure ReceiveFailure) *void
+    as sinty_net_open_provider_socket
+extern c fn bindProviderSocket(socket *void, address *void, &failure ReceiveFailure) i32
+    as sinty_net_bind_provider_socket
+extern c fn waitProviderSocket(socket *void, cancel *void, &failure ReceiveFailure) i32
+    as sinty_net_wait_provider_socket
+extern c fn startProviderThread(name *const u8, state *ProviderState, &failure ReceiveFailure)
+    *void as sinty_net_start_provider_thread
+extern c fn newCancel() *void as g_cancellable_new
+extern c fn cancelThread(cancel *void) void as g_cancellable_cancel
+extern c fn joinThread(thread *void) *void as g_thread_join
+extern c fn makeCancelFd(cancel *void) i32 as sinty_net_make_provider_pollfd
+extern c fn releaseCancelFd(cancel *void) void as g_cancellable_release_fd
+extern c fn waitMicros(duration usize) void as g_usleep
+extern c fn providerDscp(state *ProviderState) i32 as sinty_net_provider_dscp
+extern c fn providerActive(state *ProviderState) i32 as sinty_net_provider_active
+extern c fn setProviderDscp(state *ProviderState, dscp i32) void as sinty_net_set_provider_dscp
+extern c fn setProviderActive(state *ProviderState, active i32) void
+    as sinty_net_set_provider_active
+extern c fn readClock(clock *void) u64 as gst_clock_get_time
+extern c fn waitPacket(socket *void, &received ProviderPacket) *TimePacket
+    as sinty_net_provider_receive
+extern c fn providerErrorDetail(error *void) *const u8 as sinty_net_provider_error_detail
+extern c fn providerDebug(owner *void, line i32, format *const u8, detail *const u8)
+    void as sinty_net_provider_debug
+extern c fn providerAddressError(address *const u8, format *const u8)
+    *void as sinty_net_provider_address_error
+
+struct ProviderPacket {
+    Sender *void
+    Error *void
+}
+
+fn replyProviderPacket(state *ProviderState, socket *void, current i32) i32 {
+    // SAFETY: the provider thread borrows its state until the join completes.
+    unsafe {
+        var received = ProviderPacket { Sender = null<*void>() Error = null<*void>() }
+        const packet = waitPacket(socket, &received)
+        if !isNull(received.Error) {
+            waitMicros(100000)
+            releaseError(received.Error)
+            if !isNull(received.Sender) { releaseObject(received.Sender) }
+            return current
+        }
+        const want = providerDscp(state)
+        var applied = current
+        if current != want && SetSocketTos(socket, want) != 0 { applied = want }
+        if providerActive(state) != 0 {
+            const local = (*packet).Local
+            const remote = readClock((*state).Clock)
+            *packet = TimePacket { Local = local Remote = remote }
+            discard SendTimePacket(packet, socket, received.Sender, null<**void>())
+        }
+        if !isNull(received.Sender) { releaseObject(received.Sender) }
+        FreeReceivedPacket(packet)
+        return applied
+    }
+}
+
+extern c fn FreeReceivedPacket(packet *TimePacket) void as gst_net_time_packet_free
+
+extern c fn RunProvider(state *ProviderState) *void as sinty_net_provider_thread {
+    // SAFETY: start publishes the socket and cancellable before launching the thread.
+    unsafe {
+        const socket = (*state).Socket
+        const cancel = (*state).Cancel
+        var current i32 = -1
+        while true {
+            var failure = ReceiveFailure { Value = null<*void>() }
+            const ready = waitProviderSocket(socket, cancel, &failure)
+            if ready < 0 {
+                releaseError(failure.Value)
+                break
+            }
+            if ready == 0 {
+                waitMicros(100000)
+                releaseError(failure.Value)
+                continue
+            }
+            current = replyProviderPacket(state, socket, current)
+        }
+        return null<*void>()
+    }
+}
+
+fn providerDefaultAddress() *const u8 {
+    // SAFETY: the default is a process-lifetime C string.
+    unsafe { return cString("0.0.0.0") }
+}
+
+extern c fn InitializeProvider(state *ProviderState) void as sinty_net_provider_init {
+    // SAFETY: GObject supplies writable zeroed instance storage.
+    unsafe {
+        (*state).Port = 5637
+        (*state).Address = duplicateText(providerDefaultAddress())
+        (*state).Dscp = -1
+        (*state).Active = 1
+    }
+}
+
+fn openInetAddress(owner *void, address *const u8, error **void) *void {
+    // SAFETY: the address is either null or a terminated configuration string.
+    unsafe {
+        if isNull(address) return anyInetAddress()
+        const inet = parseInetAddress(address)
+        if isNull(inet) {
+            const failure = providerAddressError(address, cString("Failed to parse address '%s'"))
+            providerDebug(owner, 380, cString("invalid address: %s"), address)
+            propagateError(error, failure)
+        }
+        return inet
+    }
+}
+
+fn providerStartError(owner *void, error **void, failure *void, line i32, format *const u8) void {
+    // SAFETY: the failed GLib operation provides a live error.
+    unsafe {
+        providerDebug(owner, line, format, providerErrorDetail(failure))
+        propagateError(error, failure)
+    }
+}
+
+fn bindProvider(owner *void, state *ProviderState, error **void) *void {
+    // SAFETY: the provider owns its configured address and destination fields.
+    unsafe {
+        const inet = openInetAddress(owner, (*state).Address, error)
+        if isNull(inet) return null<*void>()
+        var failure = ReceiveFailure { Value = null<*void>() }
+        const socket = openProviderSocket(inet, &failure)
+        if isNull(socket) {
+            providerStartError(owner, error, failure.Value, 386,
+                cString("could not create socket: %s"))
+            releaseObject(inet)
+            return null<*void>()
+        }
+        const port = u16.From((*state).Port) else { panic("invalid provider port") }
+        const endpoint = inetEndpoint(inet, port)
+        const bound = bindProviderSocket(socket, endpoint, &failure)
+        releaseObject(endpoint)
+        releaseObject(inet)
+        if bound == 0 {
+            providerStartError(owner, error, failure.Value, 393, cString("bind failed: %s"))
+            releaseObject(socket)
+            return null<*void>()
+        }
+        return socket
+    }
+}
+
+fn updateBoundEndpoint(owner *void, state *ProviderState, socket *void) void {
+    // SAFETY: socket is bound and the returned endpoint belongs to this call.
+    unsafe {
+        const endpoint = boundEndpoint(socket, null<**void>())
+        const port = i32.From(endpointPort(endpoint))
+        const address = inetText(endpointAddress(endpoint))
+        if compareText(address, (*state).Address) != 0 {
+            freeBytes((*state).Address)
+            (*state).Address = address
+            providerNotify(owner, cString("address"))
+        } else {
+            freeBytes(address)
+        }
+        if port != (*state).Port {
+            (*state).Port = port
+            providerNotify(owner, cString("port"))
+        }
+        releaseObject(endpoint)
+    }
+}
+
+fn closeProvider(state *ProviderState) void {
+    // SAFETY: this is called only with an open socket after worker shutdown or startup failure.
+    unsafe {
+        const cancel = (*state).Cancel
+        if (*state).MadeCancelFd != 0 { releaseCancelFd(cancel) }
+        releaseObject(cancel)
+        (*state).Cancel = null<*void>()
+        (*state).MadeCancelFd = 0
+        releaseObject((*state).Socket)
+        (*state).Socket = null<*void>()
+    }
+}
+
+extern c fn StartProvider(owner *void, state *ProviderState, error **void)
+    i32 as sinty_net_provider_start {
+    // SAFETY: GInitable gives this caller exclusive access during startup.
+    unsafe {
+        const socket = bindProvider(owner, state, error)
+        if isNull(socket) return 0
+        updateBoundEndpoint(owner, state, socket)
+        (*state).Socket = socket
+        const cancel = newCancel()
+        (*state).Cancel = cancel
+        const pollfd = makeCancelFd(cancel)
+        (*state).MadeCancelFd = pollfd
+        var failure = ReceiveFailure { Value = null<*void>() }
+        const worker = startProviderThread(cString("GstNetTimeProvider"), state, &failure)
+        (*state).Thread = worker
+        if isNull(worker) {
+            providerStartError(owner, error, failure.Value, 400,
+                cString("could not create thread: %s"))
+            closeProvider(state)
+            return 0
+        }
+        return 1
+    }
+}
+
+extern c fn FinishProvider(state *ProviderState) void as sinty_net_provider_finish {
+    // SAFETY: finalization owns state and joins before freeing the worker's resources.
+    unsafe {
+        const worker = (*state).Thread
+        if !isNull(worker) {
+            cancelThread((*state).Cancel)
+            discard joinThread(worker)
+            (*state).Thread = null<*void>()
+            closeProvider(state)
+        }
+        freeBytes((*state).Address)
+        (*state).Address = null<*u8>()
+        const clock = (*state).Clock
+        if !isNull(clock) { releaseGstObject(clock) }
+        (*state).Clock = null<*void>()
+    }
+}
+
+extern c fn DefineProvider() usize as sinty_net_define_provider {
+    // SAFETY: registration borrows process-lifetime names.
+    unsafe {
+        return registerProvider(cString("GstNetTimeProvider"), cString("nettime"),
+            cString("Network time provider"))
+    }
+}
+
+extern c fn NewProvider(clock *void, address *const u8, port i32) *void
+    as gst_net_time_provider_new {
+    // SAFETY: the clock and address are borrowed for GInitable construction.
+    unsafe {
+        const caller = cString("gst_net_time_provider_new")
+        const valid = !isNull(clock) && isInstance(clock, clockType()) != 0
+        if !require(valid, caller, cString("clock && GST_IS_CLOCK (clock)")) return null<*void>()
+        if !require(port >= 0 && port <= 65535, caller,
+            cString("port >= 0 && port <= G_MAXUINT16")) { return null<*void>() }
+        const owner = constructProvider(clock, address, port)
+        if !isNull(owner) { discard sinkObject(owner) }
+        return owner
+    }
+}
+
+extern c fn providerIntProperty(
+    class *void,
+    id u32,
+    name *const u8,
+    nick *const u8,
+    description *const u8,
+    min i32,
+    max i32,
+    value i32,
+    constructOnly i32
+) void as sinty_net_provider_int_property
+extern c fn providerAddressProperty(
+    class *void,
+    id u32,
+    name *const u8,
+    description *const u8,
+    value *const u8
+) void as sinty_net_provider_address_property
+extern c fn providerClockProperty(
+    class *void,
+    id u32,
+    name *const u8,
+    nick *const u8,
+    description *const u8
+) void as sinty_net_provider_clock_property
+extern c fn providerActiveProperty(
+    class *void,
+    id u32,
+    name *const u8,
+    nick *const u8,
+    description *const u8,
+    value i32
+) void as sinty_net_provider_active_property
+extern c fn providerGetInt(value *const void) i32 as g_value_get_int
+extern c fn providerGetText(value *const void) *const u8 as g_value_get_string
+extern c fn providerDuplicateText(value *const void) *u8 as g_value_dup_string
+extern c fn providerGetBool(value *const void) i32 as g_value_get_boolean
+extern c fn providerPutInt(value *void, input i32) void as g_value_set_int
+extern c fn providerPutBool(value *void, input i32) void as g_value_set_boolean
+extern c fn providerPutText(value *void, input *const u8) void as g_value_set_string
+extern c fn providerPutObject(value *void, input *void) void as g_value_set_object
+extern c fn setProviderClock(state *ProviderState, value *const void) void
+    as sinty_net_set_provider_clock
+extern c fn warnProviderProperty(owner *void, id u32, spec *void, line i32) void
+    as sinty_net_provider_warn_property
+
+extern c fn InstallProviderProperties(class *void) void as sinty_net_provider_properties {
+    // SAFETY: class is being initialized and GLib retains only static property strings.
+    unsafe {
+        providerIntProperty(class, 1, cString("port"), cString("port"),
+            cString("The port to receive the packets from, 0=allocate"), 0, 65535, 5637, 1)
+        providerAddressProperty(class, 2, cString("address"),
+            cString("The address to bind on, as a dotted quad (x.x.x.x)"), providerDefaultAddress())
+        providerClockProperty(class, 3, cString("clock"), cString("Clock"),
+            cString("The clock to export over the network"))
+        providerActiveProperty(class, 4, cString("active"), cString("Active"),
+            cString("TRUE if the clock will respond to queries over the network"), 1)
+        providerIntProperty(class, 5, cString("qos-dscp"), cString("QoS diff srv code point"),
+            cString("Quality of Service, differentiated services code point (-1 default)"),
+            -1, 63, -1, 0)
+    }
+}
+
+fn setProviderAddress(state *ProviderState, value *const void) void {
+    // SAFETY: the provider owns its address and value is a string property.
+    unsafe {
+        freeBytes((*state).Address)
+        (*state).Address = if isNull(providerGetText(value)) {
+            duplicateText(providerDefaultAddress())
+        } else {
+            providerDuplicateText(value)
+        }
+    }
+}
+
+enum ProviderProperty {
+    Id(u32)
+}
+
+extern c fn SetProviderProperty(
+    state *ProviderState,
+    owner *void,
+    id u32,
+    value *const void,
+    spec *void
+) void as sinty_net_provider_set {
+    // SAFETY: GObject supplies the value and spec for this property.
+    unsafe {
+        match ProviderProperty.Id(id) {
+            Id(1): { (*state).Port = providerGetInt(value) }
+            Id(2): { setProviderAddress(state, value) }
+            Id(3): { setProviderClock(state, value) }
+            Id(4): { setProviderActive(state, providerGetBool(value)) }
+            Id(5): { setProviderDscp(state, providerGetInt(value)) }
+            _: { warnProviderProperty(owner, id, spec, 268) }
+        }
+    }
+}
+
+extern c fn GetProviderProperty(
+    state *ProviderState,
+    owner *void,
+    id u32,
+    value *void,
+    spec *void
+) void as sinty_net_provider_get {
+    // SAFETY: the GValue is writable and the provider owns its property state.
+    unsafe {
+        match ProviderProperty.Id(id) {
+            Id(1): { providerPutInt(value, (*state).Port) }
+            Id(2): { providerPutText(value, (*state).Address) }
+            Id(3): { providerPutObject(value, (*state).Clock) }
+            Id(4): { providerPutBool(value, providerActive(state)) }
+            Id(5): { providerPutInt(value, providerDscp(state)) }
+            _: { warnProviderProperty(owner, id, spec, 296) }
+        }
+    }
+}
