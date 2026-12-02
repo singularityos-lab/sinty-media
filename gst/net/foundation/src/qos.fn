@@ -1,0 +1,17 @@
+package sinty.net
+
+extern c fn socketFd(socket *void) i32 as g_socket_get_fd
+extern c fn socketIsIPv6(socket *void) i32 as sinty_net_socket_is_ipv6
+extern c fn setIPv4Tos(fd i32, tos i32) i32 as sinty_net_set_ipv4_tos
+extern c fn setIPv6Class(fd i32, tos i32) i32 as sinty_net_set_ipv6_class
+
+extern c fn SetSocketTos(socket *void, dscp i32) i32 as gst_net_utils_set_socket_tos {
+    // SAFETY: GIO borrows the socket throughout the syscall sequence.
+    unsafe {
+        const fd = socketFd(socket)
+        const tos = (dscp & 63) << 2
+        const ipv4 = setIPv4Tos(fd, tos)
+        if socketIsIPv6(socket) != 0 && setIPv6Class(fd, tos) >= 0 return 1
+        return if ipv4 >= 0 { 1 } else { 0 }
+    }
+}

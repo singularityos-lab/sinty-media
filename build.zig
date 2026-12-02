@@ -187,7 +187,8 @@ pub fn build(b: *std.Build) void {
     else
         nativeTarget(b, net_build, target);
     const net_inputs = [_][]const u8{
-        "Makefile", "foundation.package", "foundation.lock", "src/ntp.fn", "src/packet.fn",
+        "Makefile", "foundation.package", "foundation.lock",
+        "src/meta.fn", "src/ntp.fn", "src/packet.fn", "src/qos.fn",
     };
     for (net_inputs) |file|
         net_build.addFileInput(b.path(b.pathJoin(&.{ net_path, file })));
@@ -227,6 +228,7 @@ pub fn build(b: *std.Build) void {
         if (net) {
             root.addObjectFile(net_out.path(b, "lib/libsinty_net.a"));
             root.addCSourceFile(.{ .file = b.path(net_path ++ "/native/socket.c") });
+            root.addCSourceFile(.{ .file = b.path(net_path ++ "/native/meta.c") });
         }
         const lib = b.addLibrary(.{
             .name = l.name,
@@ -271,6 +273,7 @@ pub fn build(b: *std.Build) void {
         if (net) {
             tm.addObjectFile(net_out.path(b, "lib/libsinty_net.a"));
             tm.addCSourceFile(.{ .file = b.path(net_path ++ "/native/socket.c") });
+            tm.addCSourceFile(.{ .file = b.path(net_path ++ "/native/meta.c") });
         }
         const t = b.addTest(.{ .root_module = tm, .use_llvm = true });
         if (fft or net) t.lto = .thin;

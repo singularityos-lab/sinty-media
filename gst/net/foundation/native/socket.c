@@ -1,4 +1,6 @@
 #include <gst/net/gstnettimepacket.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <string.h>
 
 GstNetTimePacket *sinty_net_allocate_packet(void)
@@ -69,4 +71,19 @@ gssize sinty_net_socket_receive(GSocket *socket, GSocketAddress **source, guint8
 			       gsize size, ReceiveFailure *failure)
 {
 	return g_socket_receive_from(socket, source, (char *) data, size, NULL, &failure->value);
+}
+
+gboolean sinty_net_socket_is_ipv6(GSocket *socket)
+{
+	return g_socket_get_family(socket) == G_SOCKET_FAMILY_IPV6;
+}
+
+int sinty_net_set_ipv4_tos(int fd, int tos)
+{
+	return setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+}
+
+int sinty_net_set_ipv6_class(int fd, int tos)
+{
+	return setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof(tos));
 }

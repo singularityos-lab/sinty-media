@@ -1,0 +1,99 @@
+package sinty.net
+
+extern c fn registerMetaApi(name *const u8, tag *const u8) usize as sinty_net_register_meta_api
+extern c fn registerPacketType(name *const u8) usize as sinty_net_register_packet_type
+extern c fn registerMeta(api usize, name *const u8, control i32) *const void
+    as sinty_net_register_meta
+extern c fn addressApiType() usize as gst_net_address_meta_api_get_type
+extern c fn controlApiType() usize as gst_net_control_message_meta_api_get_type
+extern c fn addressMetaInfo() *const void as gst_net_address_meta_get_info
+extern c fn controlMetaInfo() *const void as gst_net_control_message_meta_get_info
+extern c fn controlMessageType() usize as g_socket_control_message_get_type
+extern c fn isBuffer(buffer *void) i32 as sinty_net_is_buffer
+extern c fn addBufferMeta(buffer *void, info *const void, params *void) *void as gst_buffer_add_meta
+extern c fn findBufferMeta(buffer *void, api usize) *void as gst_buffer_get_meta
+extern c fn metaPayload(meta *void, control i32) *void as sinty_net_meta_payload
+extern c fn setMetaPayload(meta *void, control i32, object *void) void
+    as sinty_net_set_meta_payload
+extern c fn retainObject(object *void) *void as g_object_ref
+
+extern c fn DefineAddressApi() usize as sinty_net_define_address_api {
+    // SAFETY: the name and tag are static strings.
+    unsafe { return registerMetaApi(cString("GstNetAddressMetaAPI"), cString("origin")) }
+}
+
+extern c fn DefineControlApi() usize as sinty_net_define_control_api {
+    // SAFETY: the name and tag are static strings.
+    unsafe { return registerMetaApi(cString("GstNetControlMessageMetaAPI"), cString("origin")) }
+}
+
+extern c fn DefinePacketType() usize as sinty_net_define_packet_type {
+    // SAFETY: GLib retains a process-lifetime type name.
+    unsafe { return registerPacketType(cString("GstNetTimePacket")) }
+}
+
+extern c fn DefineAddressMeta() *const void as sinty_net_define_address_meta {
+    // SAFETY: the GStreamer type registry retains this description.
+    unsafe { return registerMeta(addressApiType(), cString("GstNetAddressMeta"), 0) }
+}
+
+extern c fn DefineControlMeta() *const void as sinty_net_define_control_meta {
+    // SAFETY: the GStreamer type registry retains this description.
+    unsafe { return registerMeta(controlApiType(), cString("GstNetControlMessageMeta"), 1) }
+}
+
+fn addMeta(buffer *void, object *void, control i32) *void {
+    // SAFETY: the caller checked the buffer and payload types.
+    unsafe {
+        const info = if control != 0 { controlMetaInfo() } else { addressMetaInfo() }
+        const meta = addBufferMeta(buffer, info, null<*void>())
+        if isNull(meta) return null<*void>()
+        setMetaPayload(meta, control, retainObject(object))
+        return meta
+    }
+}
+
+extern c fn AddAddressMeta(buffer *void, address *void) *void
+    as gst_buffer_add_net_address_meta {
+    // SAFETY: the GStreamer miniobject and GIO instance are borrowed.
+    unsafe {
+        const caller = cString("gst_buffer_add_net_address_meta")
+        if !require(isBuffer(buffer) != 0, caller, cString("GST_IS_BUFFER (buffer)")) {
+            return null<*void>()
+        }
+        const valid = isInstance(address, addressType()) != 0
+        if !require(valid, caller, cString("G_IS_SOCKET_ADDRESS (addr)")) return null<*void>()
+        return addMeta(buffer, address, 0)
+    }
+}
+
+extern c fn FindAddressMeta(buffer *void) *void as gst_buffer_get_net_address_meta {
+    // SAFETY: the returned metadata remains owned by the borrowed buffer.
+    unsafe { return findBufferMeta(buffer, addressApiType()) }
+}
+
+extern c fn AddControlMeta(buffer *void, message *void) *void
+    as gst_buffer_add_net_control_message_meta {
+    // SAFETY: the GStreamer miniobject and GIO instance are borrowed.
+    unsafe {
+        const caller = cString("gst_buffer_add_net_control_message_meta")
+        if !require(isBuffer(buffer) != 0, caller, cString("GST_IS_BUFFER (buffer)")) {
+            return null<*void>()
+        }
+        const valid = isInstance(message, controlMessageType()) != 0
+        const expression = cString("G_IS_SOCKET_CONTROL_MESSAGE (message)")
+        if !require(valid, caller, expression) return null<*void>()
+        return addMeta(buffer, message, 1)
+    }
+}
+
+extern c fn TransformMeta(dest *void, meta *void, control i32) i32 as sinty_net_meta_transform {
+    // SAFETY: the source metadata and destination buffer are borrowed.
+    unsafe {
+        const object = metaPayload(meta, control)
+        const copy = if control != 0 { AddControlMeta(dest, object) } else {
+            AddAddressMeta(dest, object)
+        }
+        return if isNull(copy) { 0 } else { 1 }
+    }
+}
