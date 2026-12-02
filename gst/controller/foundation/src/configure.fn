@@ -1,0 +1,46 @@
+package sinty.controller
+
+struct InterpolationCallbacks {
+    Sample extern c fn(*void, u64, *f64) i32
+    Array extern c fn(*void, u64, u64, u32, *f64) i32
+}
+
+struct InterpolationSetup {
+    Object *void
+    Lock *void
+    Mode *u32
+    Callbacks *InterpolationCallbacks
+}
+
+extern c fn invalidateTimedCache(source *void) void
+    as gst_timed_value_control_invalidate_cache
+
+extern c fn ConfigureInterpolation(
+    setup *const InterpolationSetup,
+    choices *const InterpolationCallbacks,
+    mode i32
+) void as sinty_controller_configure_interpolation {
+    if mode < 0 || mode >= 4 return
+    const index = usize.From(mode) else { return }
+    const selected = u32.From(mode) else { return }
+    // SAFETY: the source owns the slots and its lock protects mode and cache changes.
+    unsafe {
+        const state = *setup
+        const callbacks = *(choices + index)
+        lockPoints(state.Lock)
+        *state.Callbacks = callbacks
+        invalidateTimedCache(state.Object)
+        *state.Mode = selected
+        unlockController(state.Lock)
+    }
+}
+
+extern c fn ConfigureTrigger(lock *void, tolerance *i64, value i64)
+    void as sinty_controller_configure_trigger {
+    // SAFETY: the source lock protects its tolerance field.
+    unsafe {
+        lockPoints(lock)
+        *tolerance = value
+        unlockController(lock)
+    }
+}

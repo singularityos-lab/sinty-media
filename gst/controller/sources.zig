@@ -242,7 +242,6 @@ fn Interp(comptime mode: Mode) type {
     return struct {
         fn get(cs: [*c]Source, ts: c.GstClockTime, value: [*c]c.gdouble) callconv(.c) c.gboolean {
             const s: *Timed = @ptrCast(cs);
-            if ((mode == .cubic or mode == .mono) and s.nvalues <= 2) return Interp(.linear).get(cs, ts, value);
             c.g_mutex_lock(&s.lock);
             defer c.g_mutex_unlock(&s.lock);
             const state = series(s);
@@ -251,7 +250,6 @@ fn Interp(comptime mode: Mode) type {
 
         fn array(cs: [*c]Source, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.gdouble) callconv(.c) c.gboolean {
             const s: *Timed = @ptrCast(cs);
-            if ((mode == .cubic or mode == .mono) and s.nvalues <= 2) return Interp(.linear).array(cs, ts, interval, n, values);
             c.g_mutex_lock(&s.lock);
             defer c.g_mutex_unlock(&s.lock);
             const state = series(s);
@@ -267,45 +265,53 @@ fn interpPriv(s: anytype) *InterpPriv {
     return @ptrCast(@alignCast(p + @as(usize, @bitCast(@as(isize, interp_offset)))));
 }
 
-fn setMode(s: *c.GstInterpolationControlSource, mode: c.gint) bool {
-    if (mode >= 4 or mode < 0) return false;
+const InterpolationCallbacks = extern struct {
+    sample: c.GstControlSourceGetValue,
+    array: c.GstControlSourceGetValueArray,
+};
+
+comptime {
+    if (@offsetOf(Source, "get_value_array") - @offsetOf(Source, "get_value") !=
+        @offsetOf(InterpolationCallbacks, "array")) @compileError("Unexpected control source callback layout");
+}
+
+const InterpolationSetup = extern struct {
+    object: *Timed,
+    lock: *c.GMutex,
+    mode: *c.GstInterpolationMode,
+    callbacks: *InterpolationCallbacks,
+};
+
+const interpolation_callbacks = [_]InterpolationCallbacks{
+    .{ .sample = Interp(.none).get, .array = Interp(.none).array },
+    .{ .sample = Interp(.linear).get, .array = Interp(.linear).array },
+    .{ .sample = Interp(.cubic).get, .array = Interp(.cubic).array },
+    .{ .sample = Interp(.mono).get, .array = Interp(.mono).array },
+};
+
+extern fn sinty_controller_configure_interpolation(*const InterpolationSetup, [*]const InterpolationCallbacks, c.gint) void;
+
+fn setMode(s: *c.GstInterpolationControlSource, mode: c.gint) void {
     const t: *Timed = @ptrCast(s);
-    const cs = src(t);
-    c.g_mutex_lock(&t.lock);
-    switch (mode) {
-        0 => {
-            cs.get_value = Interp(.none).get;
-            cs.get_value_array = Interp(.none).array;
-        },
-        1 => {
-            cs.get_value = Interp(.linear).get;
-            cs.get_value_array = Interp(.linear).array;
-        },
-        2 => {
-            cs.get_value = Interp(.cubic).get;
-            cs.get_value_array = Interp(.cubic).array;
-        },
-        else => {
-            cs.get_value = Interp(.mono).get;
-            cs.get_value_array = Interp(.mono).array;
-        },
-    }
-    gst_timed_value_control_invalidate_cache(t);
-    interpPriv(s).mode = @intCast(mode);
-    c.g_mutex_unlock(&t.lock);
-    return true;
+    const setup: InterpolationSetup = .{
+        .object = t,
+        .lock = &t.lock,
+        .mode = &interpPriv(s).mode,
+        .callbacks = @ptrCast(&src(t).get_value),
+    };
+    sinty_controller_configure_interpolation(&setup, &interpolation_callbacks, mode);
 }
 
 fn interpInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     const s: *c.GstInterpolationControlSource = @ptrCast(@alignCast(inst));
     s.priv = @ptrCast(interpPriv(s));
-    _ = setMode(s, c.GST_INTERPOLATION_MODE_NONE);
+    setMode(s, c.GST_INTERPOLATION_MODE_NONE);
 }
 
 fn interpSet(o: [*c]c.GObject, id: c.guint, v: [*c]const c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
     const s: *c.GstInterpolationControlSource = @ptrCast(@alignCast(o));
     if (id == 1) {
-        _ = setMode(s, c.g_value_get_enum(v));
+        setMode(s, c.g_value_get_enum(v));
     } else check.warnInvalid(o, id, spec, "../libs/gst/controller/gstinterpolationcontrolsource.c", 706);
 }
 
@@ -370,12 +376,12 @@ fn triggerInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     cs.get_value_array = triggerArray;
 }
 
+extern fn sinty_controller_configure_trigger(*c.GMutex, *i64, i64) void;
+
 fn triggerSet(o: [*c]c.GObject, id: c.guint, v: [*c]const c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
     const t: *Timed = @ptrCast(@alignCast(o));
     if (id == 1) {
-        c.g_mutex_lock(&t.lock);
-        triggerPriv(o).tolerance = c.g_value_get_int64(v);
-        c.g_mutex_unlock(&t.lock);
+        sinty_controller_configure_trigger(&t.lock, &triggerPriv(o).tolerance, c.g_value_get_int64(v));
     } else check.warnInvalid(o, id, spec, "../libs/gst/controller/gsttriggercontrolsource.c", 229);
 }
 

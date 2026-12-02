@@ -132,14 +132,20 @@ fn interpolate(series *const Series, mode i32, span Segment, time u64) f64 {
     }
 }
 
+fn modeForPointCount(requested i32, count usize) i32 {
+    if requested >= 2 && count <= 2 return 1
+    requested
+}
+
 extern c fn InterpolateSample(
     series *const Series,
-    mode i32,
+    requestedMode i32,
     time u64,
     value *f64
 ) i32 as sinty_controller_interpolate_sample {
     // SAFETY: the locked series and output remain valid through the callback.
     unsafe {
+        const mode = modeForPointCount(requestedMode, (*series).Count)
         if mode == 0 {
             const it = FindPoint((*series).Sequence, time)
             if isNull(it) return 0
@@ -177,7 +183,7 @@ fn nextArraySegment(series *const Series, time u64, mode i32, previous Segment) 
 
 extern c fn InterpolateArray(
     series *const Series,
-    mode i32,
+    requestedMode i32,
     first u64,
     interval u64,
     count u32,
@@ -186,6 +192,7 @@ extern c fn InterpolateArray(
 ) i32 as sinty_controller_interpolate_array {
     // SAFETY: the caller holds the series lock and provides count sample slots.
     unsafe {
+        const mode = modeForPointCount(requestedMode, (*series).Count)
         var span = Segment {
             Left = null<*ControlPoint>() Right = null<*ControlPoint>()
             Next = 0 Iterator = null<*void>()
