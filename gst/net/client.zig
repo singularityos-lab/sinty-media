@@ -300,70 +300,46 @@ fn observe(s: *Internal, l1: u64, r1: u64, r2: u64, l2: u64) void {
     s.timeout_expiration = c.gst_util_get_timestamp() +% timeout;
 }
 
-fn sendRequest(s: *Internal) void {
-    if (s.is_ntp != 0) {
-        var p = basic.Ntp{};
-        p.transmit = c.gst_clock_get_internal_time(clk(s));
-        _ = basic.sendTo(s.socket, s.servaddr, basic.ntpSerialize(p), basic.NTP_SIZE, null);
-    } else {
-        const p = basic.gst_net_time_packet_new(null);
-        p.*.local_time = c.gst_clock_get_internal_time(clk(s));
-        _ = basic.gst_net_time_packet_send(p, s.socket, s.servaddr, null);
-        c.g_free(p);
-    }
+const ClientWire = extern struct {
+    clock: *Internal,
+    socket: ?*c.GSocket,
+    destination: ?*c.GSocketAddress,
+    cancel: ?*c.GCancellable,
+    ntp: c.gboolean,
+    dscp: *const c.gint,
+    expiration: *u64,
+    min_interval: *u64,
+    remote_poll: *u64,
+    observe: *const fn (*Internal, u64, u64, u64, u64) callconv(.c) void,
+    fatal: *const fn (*Internal, [*c]c.GError) callconv(.c) void,
+};
+
+extern fn sinty_net_run_client_wire(*const ClientWire) void;
+
+fn wireObserve(s: *Internal, l1: u64, r1: u64, r2: u64, l2: u64) callconv(.c) void {
+    observe(s, l1, r1, r2, l2);
+}
+
+fn wireFatal(s: *Internal, err: [*c]c.GError) callconv(.c) void {
+    logErr(s, "gst_net_client_internal_clock_thread", 784, "fatal receive error: %s", .{err.*.message});
 }
 
 fn internalThread(data: c.gpointer) callconv(.c) c.gpointer {
     const s: *Internal = @ptrCast(@alignCast(data));
-    const sock = s.socket;
-    var cur: c.gint = -1;
-    c.g_socket_set_blocking(sock, 1);
-    c.g_socket_set_timeout(sock, 0);
-    while (c.g_cancellable_is_cancelled(s.cancel) == 0) {
-        const exp = s.timeout_expiration;
-        const now = c.gst_util_get_timestamp();
-        const wait: i64 = if (now >= exp or exp - now <= 1000000) 0 else @intCast((exp - now) / 1000);
-        var err: [*c]c.GError = null;
-        if (c.g_socket_condition_timed_wait(sock, c.G_IO_IN, wait, s.cancel, &err) == 0) {
-            if (err.*.code == c.G_IO_ERROR_CANCELLED) {
-                c.g_clear_error(&err);
-                break;
-            } else if (err.*.code == c.G_IO_ERROR_TIMED_OUT) {
-                const want = s.qos_dscp;
-                if (cur != want and basic.gst_net_utils_set_socket_tos(sock, want) != 0) cur = want;
-                sendRequest(s);
-                s.timeout_expiration = c.gst_util_get_timestamp() +% c.gst_clock_get_timeout(clk(s));
-            } else c.g_usleep(100000);
-            c.g_clear_error(&err);
-            continue;
-        }
-        const local = c.gst_clock_get_internal_time(clk(s));
-        if (s.is_ntp != 0) {
-            var buf: [basic.NTP_SIZE]u8 = undefined;
-            const got: ?basic.Ntp = if (basic.receive(sock, null, &err, &buf) < 0) null else basic.ntpParse(&buf, &err);
-            if (got) |p| {
-                if (p.poll != NONE) s.last_remote_poll_interval = p.poll;
-                observe(s, p.origin, p.receive, p.transmit, local);
-            } else if (err != null) {
-                const q = basic.ntpQuark();
-                if (c.g_error_matches(err, q, basic.NTP_WRONG_VERSION) != 0 or c.g_error_matches(err, q, basic.NTP_KOD_DENY) != 0) {
-                    logErr(s, "gst_net_client_internal_clock_thread", 784, "fatal receive error: %s", .{err.*.message});
-                    c.g_clear_error(&err);
-                    break;
-                } else if (c.g_error_matches(err, q, basic.NTP_KOD_RATE) != 0) {
-                    if (s.last_remote_poll_interval == NONE) s.minimum_update_interval *%= 2;
-                    s.timeout_expiration = c.gst_util_get_timestamp() +% c.gst_clock_get_timeout(clk(s));
-                }
-                c.g_clear_error(&err);
-            }
-        } else {
-            const p = basic.gst_net_time_packet_receive(sock, null, &err);
-            if (p != null) {
-                observe(s, p.*.local_time, p.*.remote_time, p.*.remote_time, local);
-                c.g_free(p);
-            } else if (err != null) c.g_clear_error(&err);
-        }
-    }
+    const wire: ClientWire = .{
+        .clock = s,
+        .socket = s.socket,
+        .destination = s.servaddr,
+        .cancel = s.cancel,
+        .ntp = s.is_ntp,
+        .dscp = &s.qos_dscp,
+        .expiration = &s.timeout_expiration,
+        .min_interval = &s.minimum_update_interval,
+        .remote_poll = &s.last_remote_poll_interval,
+        .observe = wireObserve,
+        .fatal = wireFatal,
+    };
+    sinty_net_run_client_wire(&wire);
     return null;
 }
 
@@ -516,7 +492,7 @@ fn updateCache(cache: *Cache) void {
     ic.busses = busses;
     ic.roundtrip_limit = limit;
     ic.minimum_update_interval = interval;
-    ic.qos_dscp = dscp;
+    @atomicStore(c.gint, &ic.qos_dscp, dscp, .seq_cst);
     unlock(cache.clock);
 }
 

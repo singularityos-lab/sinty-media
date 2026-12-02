@@ -68,7 +68,7 @@ fn failKiss(error **void, &code [u8]) void {
     }
 }
 
-extern c fn ParseNtp(data *const u8, error **void, result *NtpPacket)
+extern c fn ParseNtp(data *const u8, error **void, &result NtpPacket)
     i32 as sinty_net_parse_ntp {
     // SAFETY: the caller receives a complete 48-byte datagram before parsing.
     unsafe {
@@ -87,27 +87,24 @@ extern c fn ParseNtp(data *const u8, error **void, result *NtpPacket)
             failKiss(error, &code)
             return 0
         }
-        *result = NtpPacket {
-            Origin = ntpTime(data + 24)
-            Receive = ntpTime(data + 32)
-            Transmit = ntpTime(data + 40)
-            Poll = pollInterval(*(data + 2))
-        }
+        result.Origin = ntpTime(data + 24)
+        result.Receive = ntpTime(data + 32)
+        result.Transmit = ntpTime(data + 40)
+        result.Poll = pollInterval(*(data + 2))
         return 1
     }
 }
 
-extern c fn SerializeNtp(packet *const NtpPacket) *u8 as sinty_net_serialize_ntp {
+extern c fn SerializeNtp(&packet NtpPacket) *u8 as sinty_net_serialize_ntp {
     // SAFETY: the buffer is initially zero and has 48 writable bytes.
     unsafe {
         const data = allocateBytes(48)
         *data = 227
         *(data + 1) = 16
         *(data + 2) = 3
-        const value = *packet
-        writeTime(data + 24, value.Origin)
-        writeTime(data + 32, value.Receive)
-        writeTime(data + 40, value.Transmit)
+        writeTime(data + 24, packet.Origin)
+        writeTime(data + 32, packet.Receive)
+        writeTime(data + 40, packet.Transmit)
         return data
     }
 }

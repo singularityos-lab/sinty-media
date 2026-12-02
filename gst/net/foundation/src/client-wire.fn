@@ -1,0 +1,216 @@
+package sinty.net
+
+struct ClientWire {
+    Clock *void
+    Socket *void
+    Destination *void
+    Cancel *void
+    Ntp i32
+    Dscp *const i32
+    Expiration *u64
+    MinInterval *u64
+    RemotePoll *u64
+    Observe extern c fn(*void, u64, u64, u64, u64) void
+    Fatal extern c fn(*void, *void) void
+}
+
+extern c fn clientTimestamp() u64 as gst_util_get_timestamp
+extern c fn internalClockTime(clock *void) u64 as gst_clock_get_internal_time
+extern c fn clientClockTimeout(clock *void) u64 as gst_clock_get_timeout
+extern c fn socketTimeout(socket *void, seconds u32) void as g_socket_set_timeout
+extern c fn isCancelled(cancel *void) i32 as g_cancellable_is_cancelled
+extern c fn waitClientSocket(
+    socket *void,
+    micros i64,
+    cancel *void,
+    &failure ReceiveFailure
+) i32 as sinty_net_wait_client_socket
+extern c fn clientErrorSlot(&failure ReceiveFailure) **void as sinty_net_client_error_slot
+extern c fn clientDscp(dscp *const i32) i32 as sinty_net_client_dscp
+extern c fn matchesError(error *void, domain u32, code i32) i32 as g_error_matches
+
+fn clientWrapSum(left u64, right u64) u64 {
+    const room u64 = 18446744073709551615 - right
+    if left <= room return left + right
+    left - room - 1
+}
+
+fn nextClientRequest(wire *const ClientWire) void {
+    // SAFETY: the worker owns the scheduling slot and borrows the clock.
+    unsafe {
+        const state = *wire
+        *state.Expiration = clientWrapSum(clientTimestamp(), clientClockTimeout(state.Clock))
+    }
+}
+
+fn clientWaitMicros(now u64, expiration u64) i64 {
+    if now >= expiration return 0
+    const delay = expiration - now
+    if delay <= 1000000 return 0
+    const micros = i64.From(delay / 1000) else { panic("client wait out of range") }
+    micros
+}
+
+fn sendClientRequest(wire *const ClientWire) void {
+    // SAFETY: the worker borrows its socket, destination and clock.
+    unsafe {
+        const state = *wire
+        const time = internalClockTime(state.Clock)
+        if state.Ntp != 0 {
+            var packet = NtpPacket { Transmit = time }
+            const data = SerializeNtp(&packet)
+            discard SendBytes(state.Socket, state.Destination, data, 48, null<**void>())
+        } else {
+            const packet = NewTimePacket(null<*const u8>())
+            *packet = TimePacket {
+                Local = time Remote = 18446744073709551615
+            }
+            discard SendTimePacket(packet, state.Socket, state.Destination, null<**void>())
+            FreeReceivedPacket(packet)
+        }
+    }
+}
+
+fn acceptClientNtp(wire *const ClientWire, read u64, &packet NtpPacket) void {
+    // SAFETY: the worker owns its remote poll slot and invokes a live callback.
+    unsafe {
+        const state = *wire
+        if packet.Poll != 18446744073709551615 { *state.RemotePoll = packet.Poll }
+        const observe = state.Observe
+        observe(state.Clock, packet.Origin, packet.Receive, packet.Transmit, read)
+    }
+}
+
+fn handleClientNtpError(wire *const ClientWire, error *void) bool {
+    // SAFETY: a present error is transferred to this function.
+    unsafe {
+        if isNull(error) return true
+        const state = *wire
+        const domain = NtpQuark()
+        const fatal = matchesError(error, domain, 0) != 0 || matchesError(error, domain, 1) != 0
+        if fatal {
+            const log = state.Fatal
+            log(state.Clock, error)
+            releaseError(error)
+            return false
+        }
+        if matchesError(error, domain, 2) != 0 {
+            if *state.RemotePoll == 18446744073709551615 {
+                const delay = *state.MinInterval
+                *state.MinInterval = clientWrapSum(delay, delay)
+            }
+            nextClientRequest(wire)
+        }
+        releaseError(error)
+        return true
+    }
+}
+
+fn receiveClientNtp(wire *const ClientWire, read u64, &buffer [u8]) bool {
+    // SAFETY: the caller supplies the complete writable NTP buffer.
+    unsafe {
+        const state = *wire
+        var failure = ReceiveFailure { Value = null<*void>() }
+        const error = clientErrorSlot(&failure)
+        const data = buffer.pointer
+        if ReceiveBytes(state.Socket, null<**void>(), error, data, 48) >= 0 {
+            var packet = NtpPacket {}
+            if ParseNtp(data, error, &packet) != 0 {
+                acceptClientNtp(wire, read, &packet)
+                return true
+            }
+        }
+        return handleClientNtpError(wire, failure.Value)
+    }
+}
+
+fn receiveClientGst(wire *const ClientWire, read u64) void {
+    // SAFETY: the reply is owned by this call, and the callback borrows the clock.
+    unsafe {
+        const state = *wire
+        var failure = ReceiveFailure { Value = null<*void>() }
+        const error = clientErrorSlot(&failure)
+        const packet = ReceiveTimePacket(state.Socket, null<**void>(), error)
+        if !isNull(packet) {
+            const reply = *packet
+            const observe = state.Observe
+            observe(state.Clock, reply.Local, reply.Remote, reply.Remote, read)
+            FreeReceivedPacket(packet)
+            return
+        }
+        if !isNull(failure.Value) {
+            releaseError(failure.Value)
+        }
+    }
+}
+
+fn clientOnTimeout(wire *const ClientWire, current i32) i32 {
+    // SAFETY: the bridge supplies the live atomic DSCP slot.
+    unsafe {
+        const state = *wire
+        const want = clientDscp(state.Dscp)
+        var applied = current
+        if current != want && SetSocketTos(state.Socket, want) != 0 { applied = want }
+        sendClientRequest(wire)
+        nextClientRequest(wire)
+        return applied
+    }
+}
+
+fn receiveClientReply(wire *const ClientWire, &buffer [u8]) bool {
+    // SAFETY: the connected clock is live for this worker.
+    unsafe {
+        const state = *wire
+        const local = internalClockTime(state.Clock)
+        if state.Ntp != 0 return receiveClientNtp(wire, local, &buffer)
+        receiveClientGst(wire, local)
+        return true
+    }
+}
+
+fn retryClient(wire *const ClientWire, current i32, status i32, failure *void) i32 {
+    // SAFETY: the wait failure is transferred to this call.
+    unsafe {
+        releaseError(failure)
+        if status == 0 return clientOnTimeout(wire, current)
+        waitMicros(100000)
+        return current
+    }
+}
+
+fn runClientWire(wire *const ClientWire, &buffer [u8]) void {
+    // SAFETY: the thread owns its bridge until it returns.
+    unsafe {
+        const state = *wire
+        var current i32 = -1
+        while isCancelled(state.Cancel) == 0 {
+            const wait = clientWaitMicros(clientTimestamp(), *state.Expiration)
+            var failure = ReceiveFailure { Value = null<*void>() }
+            const ready = waitClientSocket(state.Socket, wait, state.Cancel, &failure)
+            if ready == -1 {
+                releaseError(failure.Value)
+                break
+            }
+            if ready <= 0 {
+                current = retryClient(wire, current, ready, failure.Value)
+                continue
+            }
+            if !receiveClientReply(wire, &buffer) break
+        }
+    }
+}
+
+extern c fn RunClientWire(wire *const ClientWire) void as sinty_net_run_client_wire {
+    // SAFETY: the socket is borrowed exclusively by the worker.
+    unsafe {
+        const state = *wire
+        setBlocking(state.Socket, 1)
+        socketTimeout(state.Socket, 0)
+    }
+    var buffer [48]u8 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    runClientWire(wire, &buffer)
+}
