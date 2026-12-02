@@ -1,0 +1,240 @@
+package sinty.riff
+
+struct VideoFormat {
+    Size u32
+    Width i32
+    Height i32
+    Planes u16
+    Bits u16
+    Compression u32
+    ImageSize u32
+    XPixelsPerMeter u32
+    YPixelsPerMeter u32
+    Colors u32
+    ImportantColors u32
+}
+
+struct VideoStream {
+    Type u32
+    Handler u32
+    Flags u32
+    Priority u32
+    InitialFrames u32
+    Scale i32
+    Rate i32
+    Start u32
+    Length u32
+    BufferSize u32
+    Quality u32
+    SampleSize u32
+}
+
+struct VideoData {
+    Extra *void
+    Palette *void
+}
+
+extern c fn parseCaps(text *const u8) *void as gst_caps_from_string
+extern c fn simpleCaps(media *const u8) *void as gst_caps_new_empty_simple
+extern c fn newRawVideo(format *const u8) *void as sinty_riff_caps_raw
+extern c fn setVideoSize(caps *void, width i32, height i32) void as sinty_riff_caps_size
+extern c fn setVideoSizeRange(caps *void) void as sinty_riff_caps_size_range
+extern c fn newCaps() *void as gst_caps_new_empty
+extern c fn appendCaps(caps *void, other *void) void as gst_caps_append
+extern c fn setCapsInt(caps *void, key *const u8, value i32) void as sinty_riff_caps_int
+extern c fn setCapsIntRange(
+    caps *void,
+    key *const u8,
+    low i32,
+    high i32
+) void as sinty_riff_caps_int_range
+extern c fn setCapsBuffer(caps *void, key *const u8, buffer *void) void as sinty_riff_caps_buffer
+extern c fn setFrameRate(caps *void, rate i32, scale i32) void as sinty_riff_caps_rate
+extern c fn setFrameRateRange(caps *void) void as sinty_riff_caps_rate_range
+extern c fn stringDuplicate(text *const u8) *u8 as g_strdup
+extern c fn zeroAllocate(size usize) *u8 as g_malloc0
+extern c fn wrappedBuffer(data *u8, size usize) *void as gst_buffer_new_wrapped
+
+fn namedVideo(name **u8, label *const u8, text *const u8) *void {
+    // SAFETY: labels and caps descriptions are static C strings.
+    unsafe {
+        setVideoName(name, label)
+        return parseCaps(text)
+    }
+}
+
+fn setVideoName(name **u8, label *const u8) void {
+    // SAFETY: name is optional and receives its own copy of the label.
+    unsafe { if !isNull(name) { *name = stringDuplicate(label) } }
+}
+
+fn isVideoCode(codec u32, tags *const u8, count usize) bool {
+    var i usize = 0
+    // SAFETY: tags contains count consecutive four-byte codes.
+    unsafe {
+        while i < count {
+            if codec == fourCC(tags + i * 4) return true
+            i += 1
+        }
+    }
+    false
+}
+
+fn bitmapCaps(bits i32, format *const VideoFormat, name **u8) *void {
+    // SAFETY: non-null format points to the caller's video header.
+    unsafe {
+        if isNull(format) {
+            return namedVideo(name, cString("Palettized 8-bit RGB"),
+                cString("video/x-raw, format=(string){ RGB8P, BGR, BGRx }"))
+        }
+        if bits == 24 {
+            setVideoName(name, cString("24-bit RGB"))
+            return newRawVideo(cString("BGR"))
+        }
+        if bits == 32 {
+            setVideoName(name, cString("32-bit RGB"))
+            return newRawVideo(cString("BGRx"))
+        }
+        if bits == 0 || bits == 8 {
+            setVideoName(name, cString("Palettized 8-bit RGB"))
+            return newRawVideo(cString("RGB8P"))
+        }
+        return null<*void>()
+    }
+}
+
+fn videoDepth(caps *void, bits i32, hasFormat bool) void {
+    // SAFETY: caps is a newly created video description.
+    unsafe {
+        if hasFormat { setCapsInt(caps, cString("depth"), bits if bits != 0 else 24) }
+    }
+}
+
+fn paletteVideo(codec u32, format *const VideoFormat, bits i32, name **u8) *void {
+    // SAFETY: format and names have the same lifetime as the call.
+    unsafe {
+        const hasFormat = !isNull(format)
+        if codec == 0 || isVideoCode(codec, cString("DIB RGB RAW "), 3) {
+            return bitmapCaps(bits, format, name)
+        }
+        if isVideoCode(codec, cString("MSVCmsvcCRAMcramWHAMwham"), 6) {
+            const caps = namedVideo(name, cString("MS video v1"),
+                cString("video/x-msvideocodec, msvideoversion=(int)1"))
+            if hasFormat { setCapsInt(caps, cString("bpp"), bits) }
+            return caps
+        }
+        if codec == 1 || codec == 2 || isVideoCode(codec, cString("RLE mrle"), 2) {
+            const caps = namedVideo(name, cString("Microsoft RLE"),
+                cString("video/x-rle, layout=(string)microsoft"))
+            if hasFormat {
+                setCapsInt(caps, cString("depth"), bits)
+            } else {
+                setCapsIntRange(caps, cString("depth"), 1, 64)
+            }
+            return caps
+        }
+        return null<*void>()
+    }
+}
+
+fn specialVideo(codec u32, bits i32, hasFormat bool, name **u8) *void {
+    // SAFETY: names and caps descriptions are static C strings.
+    unsafe {
+        if isVideoCode(codec, cString("HFYU"), 1) {
+            const caps = simpleCaps(cString("video/x-huffyuv"))
+            setVideoName(name, cString("Huffman Lossless Codec"))
+            if hasFormat { setCapsInt(caps, cString("bpp"), bits) }
+            return caps
+        }
+        if isVideoCode(codec, cString("FFVH"), 1) {
+            const caps = simpleCaps(cString("video/x-ffvhuff"))
+            setVideoName(name, cString("FFmpeg Huffman YUV variant"))
+            if hasFormat { setCapsInt(caps, cString("bpp"), bits) }
+            return caps
+        }
+        if isVideoCode(codec, cString("TSCCtscc"), 2) {
+            const caps = simpleCaps(cString("video/x-camtasia"))
+            setVideoName(name, cString("TechSmith Camtasia"))
+            videoDepth(caps, bits, hasFormat)
+            return caps
+        }
+        if isVideoCode(codec, cString("CSCD"), 1) {
+            const caps = simpleCaps(cString("video/x-camstudio"))
+            setVideoName(name, cString("Camstudio"))
+            videoDepth(caps, bits, hasFormat)
+            return caps
+        }
+        if isVideoCode(codec, cString("VMnc"), 1) {
+            const caps = namedVideo(name, cString("VMWare NC Video"),
+                cString("video/x-vmnc, version=(int)1"))
+            if bits != 0 { setCapsInt(caps, cString("bpp"), bits) }
+            return caps
+        }
+        return null<*void>()
+    }
+}
+
+fn attachPalette(caps *void, palette *void, colors u32) void {
+    // SAFETY: the allocated storage is transferred to the GStreamer buffer.
+    unsafe {
+        const size = bufferSize(palette)
+        if u64.From(size) < u64.From(colors) * 4 return
+        const alloc = size if size >= 1024 else 1024
+        const bytes = zeroAllocate(alloc)
+        discard extractBuffer(palette, 0, bytes, size)
+        const copy = wrappedBuffer(bytes, size)
+        setCapsBuffer(caps, cString("palette_data"), copy)
+        releaseBuffer(copy)
+    }
+}
+
+fn addVideoFormat(caps *void, header *const VideoStream, format *const VideoFormat) void {
+    // SAFETY: non-null headers point to caller-owned RIFF records.
+    unsafe {
+        if isNull(header) {
+            setFrameRateRange(caps)
+        } else {
+            setFrameRate(caps, (*header).Rate, (*header).Scale)
+        }
+        if isNull(format) {
+            setVideoSizeRange(caps)
+        } else {
+            const height = (*format).Height
+            const extent = 0 - height if height < 0 && height != -2147483648 else height
+            setVideoSize(caps, (*format).Width, extent)
+        }
+    }
+}
+
+extern c fn CreateVideoCaps(
+    codec u32,
+    header *const VideoStream,
+    format *const VideoFormat,
+    extra *void,
+    privateData *void,
+    name **u8
+) *void as gst_riff_create_video_caps {
+    // SAFETY: optional inputs are borrowed while creating the caller-owned caps.
+    unsafe {
+        const hasFormat = !isNull(format)
+        const bits = if hasFormat { i32.From((*format).Bits) } else { 0 }
+        var data = VideoData { Extra = extra Palette = null<*void>() }
+        var caps = paletteVideo(codec, format, bits, name)
+        if isNull(caps) {
+            caps = specialVideo(codec, bits, hasFormat, name)
+            if isNull(caps) { caps = lookupVideoCaps(codec, name) }
+        } else {
+            data.Palette = data.Extra
+            data.Extra = null<*void>()
+        }
+        if isNull(caps) return caps
+        addVideoFormat(caps, header, format)
+        const payload = if isNull(data.Extra) { privateData } else { data.Extra }
+        if !isNull(payload) { setCapsBuffer(caps, cString("codec_data"), payload) }
+        if !isNull(data.Palette) {
+            const colors = if hasFormat { (*format).Colors } else { 256 }
+            attachPalette(caps, data.Palette, colors)
+        }
+        return caps
+    }
+}

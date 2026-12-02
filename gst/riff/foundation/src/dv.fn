@@ -1,0 +1,32 @@
+package sinty.riff
+
+extern c fn CreateIavsCaps(
+    codec u32,
+    header *void,
+    format *void,
+    extra *void,
+    privateData *void,
+    name **u8
+) *void as gst_riff_create_iavs_caps {
+    discard header
+    discard format
+    discard extra
+    discard privateData
+    // SAFETY: the tag group and caps description are static strings.
+    unsafe {
+        if !isVideoCode(codec, cString("DVSDdvsd"), 2) return null<*void>()
+        return namedVideo(name, cString("Generic DV"),
+            cString("video/x-dv, systemstream=(boolean)true"))
+    }
+}
+
+extern c fn CreateIavsTemplateCaps() *void as gst_riff_create_iavs_template_caps {
+    // SAFETY: the new caps and their contained description are returned to the caller.
+    unsafe {
+        const caps = newCaps()
+        const one = CreateIavsCaps(fourCC(cString("DVSD")), null<*void>(), null<*void>(),
+            null<*void>(), null<*void>(), null<**u8>())
+        if !isNull(one) { appendCaps(caps, one) }
+        return caps
+    }
+}

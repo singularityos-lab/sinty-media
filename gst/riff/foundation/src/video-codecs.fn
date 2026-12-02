@@ -1,0 +1,524 @@
+package sinty.riff
+
+struct VideoCodec {
+    Codes *const u8
+    Count usize
+    Alternate u32 = 0
+    Name *const u8
+    Caps *const u8
+}
+
+fn lookupVideoCaps(codec u32, name **u8) *void {
+    // SAFETY: codec groups and caps descriptions are static C strings.
+    unsafe {
+        const formats [93]VideoCodec = [
+            VideoCodec {
+                Codes = cString("GREYY800Y8  ") Count = 3
+                Name = cString("Uncompressed 8-bit monochrome")
+                Caps = cString("video/x-raw, format=(string)GRAY8")
+            },
+            VideoCodec {
+                Codes = cString("r210") Count = 1
+                Name = cString("Uncompressed packed RGB 10-bit 4:4:4")
+                Caps = cString("video/x-raw, format=(string)r210")
+            },
+            VideoCodec {
+                Codes = cString("I420i420IYUV") Count = 3
+                Name = cString("Uncompressed planar YUV 4:2:0")
+                Caps = cString("video/x-raw, format=(string)I420")
+            },
+            VideoCodec {
+                Codes = cString("YUY2yuy2YUNVYUYV") Count = 4
+                Name = cString("Uncompressed packed YUV 4:2:2")
+                Caps = cString("video/x-raw, format=(string)YUY2")
+            },
+            VideoCodec {
+                Codes = cString("YVU9") Count = 1
+                Name = cString("Uncompressed packed YVU 4:1:0")
+                Caps = cString("video/x-raw, format=(string)YVU9")
+            },
+            VideoCodec {
+                Codes = cString("UYVY2vuyHDYC") Count = 3
+                Name = cString("Uncompressed packed YUV 4:2:2")
+                Caps = cString("video/x-raw, format=(string)UYVY")
+            },
+            VideoCodec {
+                Codes = cString("YV12yv12") Count = 2
+                Name = cString("Uncompressed packed YVU 4:2:2")
+                Caps = cString("video/x-raw, format=(string)YV12")
+            },
+            VideoCodec {
+                Codes = cString("v210") Count = 1
+                Name = cString("Uncompressed packed 10-bit YUV 4:2:2")
+                Caps = cString("video/x-raw, format=(string)v210")
+            },
+            VideoCodec {
+                Codes = cString("MJPGmJPGAVRnIJPGijpgDMB1dmb1ACDVQIVG") Count = 9
+                Name = cString("Motion JPEG")
+                Caps = cString("image/jpeg, parsed=(boolean)true")
+            },
+            VideoCodec {
+                Codes = cString("JPEGjpeg") Count = 2
+                Alternate = 4294901764
+                Name = cString("JPEG Still Image")
+                Caps = cString("image/jpeg, parsed=(boolean)true")
+            },
+            VideoCodec {
+                Codes = cString("PIXLVIXLvixl") Count = 3
+                Name = cString("Miro/Pinnacle Motion JPEG")
+                Caps = cString("image/jpeg, parsed=(boolean)true")
+            },
+            VideoCodec {
+                Codes = cString("CJPG") Count = 1
+                Name = cString("Creative Webcam JPEG")
+                Caps = cString("image/jpeg, parsed=(boolean)true")
+            },
+            VideoCodec {
+                Codes = cString("SLMJ") Count = 1
+                Name = cString("SL Motion JPEG")
+                Caps = cString("image/jpeg, parsed=(boolean)true")
+            },
+            VideoCodec {
+                Codes = cString("JPGL") Count = 1
+                Name = cString("Pegasus Lossless JPEG")
+                Caps = cString("image/jpeg, parsed=(boolean)true")
+            },
+            VideoCodec {
+                Codes = cString("LOCO") Count = 1
+                Name = cString("LOCO Lossless")
+                Caps = cString("video/x-loco")
+            },
+            VideoCodec {
+                Codes = cString("SP53SP54SP55SP56SP57SP58") Count = 6
+                Name = cString("Sp5x-like JPEG")
+                Caps = cString("video/sp5x")
+            },
+            VideoCodec {
+                Codes = cString("ZMBV") Count = 1
+                Name = cString("Zip Motion Block video")
+                Caps = cString("video/x-zmbv")
+            },
+            VideoCodec {
+                Codes = cString("MPEGMPGImpg1MPG1PIM1") Count = 5
+                Alternate = 268435457
+                Name = cString("MPEG-1 video")
+                Caps = cString("video/mpeg, systemstream=(boolean)false, mpegversion=(int)1")
+            },
+            VideoCodec {
+                Codes = cString("MPG2mpg2PIM2DVR ") Count = 4
+                Alternate = 268435458
+                Name = cString("MPEG-2 video")
+                Caps = cString("video/mpeg, systemstream=(boolean)false, mpegversion=(int)2")
+            },
+            VideoCodec {
+                Codes = cString("LMP2") Count = 1
+                Name = cString("Lead MPEG-2 video")
+                Caps = cString("video/mpeg, systemstream=(boolean)false, mpegversion=(int)2")
+            },
+            VideoCodec {
+                Codes = cString("H263h263i263U263viv1T263") Count = 6
+                Name = cString("ITU H.26n")
+                Caps = cString("video/x-h263, variant=(string)itu")
+            },
+            VideoCodec {
+                Codes = cString("L263") Count = 1
+                Name = cString("Lead H.263")
+                Caps = cString("video/x-h263, variant=(string)lead")
+            },
+            VideoCodec {
+                Codes = cString("M263m263") Count = 2
+                Name = cString("Microsoft H.263")
+                Caps = cString("video/x-h263, variant=(string)microsoft")
+            },
+            VideoCodec {
+                Codes = cString("VDOW") Count = 1
+                Name = cString("VDOLive")
+                Caps = cString("video/x-h263, variant=(string)vdolive")
+            },
+            VideoCodec {
+                Codes = cString("VIVO") Count = 1
+                Name = cString("Vivo H.263")
+                Caps = cString("video/x-h263, variant=(string)vivo")
+            },
+            VideoCodec {
+                Codes = cString("x263") Count = 1
+                Name = cString("Xirlink H.263")
+                Caps = cString("video/x-h263, variant=(string)xirlink")
+            },
+            VideoCodec {
+                Codes = cString("I263") Count = 1
+                Name = cString("Intel H.263")
+                Caps = cString("video/x-intel-h263, variant=(string)intel")
+            },
+            VideoCodec {
+                Codes = cString("VX1K") Count = 1
+                Name = cString("Lucent VX1000S H.263")
+                Caps = cString("video/x-h263, variant=(string)lucent")
+            },
+            VideoCodec {
+                Codes = cString("X264x264H264h264avc1AVC1") Count = 6
+                Name = cString("ITU H.264")
+                Caps = cString("video/x-h264, variant=(string)itu")
+            },
+            VideoCodec {
+                Codes = cString("X265x265H265h265hvc1HVC1hevcHEVChev1HEV1") Count = 10
+                Name = cString("H.265")
+                Caps = cString("video/x-h265")
+            },
+            VideoCodec {
+                Codes = cString("VSSH") Count = 1
+                Name = cString("VideoSoft H.264")
+                Caps = cString("video/x-h264, variant=(string)videosoft")
+            },
+            VideoCodec {
+                Codes = cString("L264") Count = 1
+                Name = cString("Lead H.264")
+                Caps = cString("video/x-h264, variant=(string)lead")
+            },
+            VideoCodec {
+                Codes = cString("SEDG") Count = 1
+                Name = cString("Samsung MPEG-4")
+                Caps = cString("video/mpeg, mpegversion=(int)4, systemstream=(boolean)false")
+            },
+            VideoCodec {
+                Codes = cString("M4CC") Count = 1
+                Name = cString("Divio MPEG-4")
+                Caps = cString("video/mpeg, mpegversion=(int)4, systemstream=(boolean)false")
+            },
+            VideoCodec {
+                Codes = cString(
+                    "DIV3div3DVX3dvx3DIV4div4DIV5div5DIV6div6MPG3mpg3col0COL0col1COL1AP41")
+                Count = 17
+                Name = cString("DivX MS-MPEG-4 Version 3")
+                Caps = cString("video/x-divx, divxversion=(int)3")
+            },
+            VideoCodec {
+                Codes = cString("divxDIVX") Count = 2
+                Name = cString("DivX MPEG-4 Version 4")
+                Caps = cString("video/x-divx, divxversion=(int)4")
+            },
+            VideoCodec {
+                Codes = cString("BLZ0") Count = 1
+                Name = cString("Blizzard DivX")
+                Caps = cString("video/x-divx, divxversion=(int)4")
+            },
+            VideoCodec {
+                Codes = cString("DX50") Count = 1
+                Name = cString("DivX MPEG-4 Version 5")
+                Caps = cString("video/x-divx, divxversion=(int)5")
+            },
+            VideoCodec {
+                Codes = cString("MPG4MP41mp41") Count = 3
+                Name = cString("Microsoft MPEG-4 4.1")
+                Caps = cString("video/x-msmpeg, msmpegversion=(int)41")
+            },
+            VideoCodec {
+                Codes = cString("mp42MP42") Count = 2
+                Name = cString("Microsoft MPEG-4 4.2")
+                Caps = cString("video/x-msmpeg, msmpegversion=(int)42")
+            },
+            VideoCodec {
+                Codes = cString("mp43MP43") Count = 2
+                Name = cString("Microsoft MPEG-4 4.3")
+                Caps = cString("video/x-msmpeg, msmpegversion=(int)43")
+            },
+            VideoCodec {
+                Codes = cString("MP4SM4S2") Count = 2
+                Name = cString("Microsoft ISO MPEG-4 1.1")
+                Caps = cString("video/mpeg, mpegversion=(int)4, systemstream=(boolean)false")
+            },
+            VideoCodec {
+                Codes = cString("FMP4UMP4FFDS") Count = 3
+                Name = cString("FFmpeg MPEG-4")
+                Caps = cString("video/mpeg, mpegversion=(int)4, systemstream=(boolean)false")
+            },
+            VideoCodec {
+                Codes = cString(
+            "3IV13IV2XVIDxvidEM4AEPVHFVFWINMCDIGIDM2KDCODMVXMPM4VSMP4DXGMVIDMM4T3GEOXMP4Vmp4vRMP4")
+                Count = 21
+                Name = cString("MPEG-4")
+                Caps = cString("video/mpeg, mpegversion=(int)4, systemstream=(boolean)false")
+            },
+            VideoCodec {
+                Codes = cString("3ivd3IVD") Count = 2
+                Name = cString("Microsoft MPEG-4 4.3")
+                Caps = cString("video/x-msmpeg, msmpegversion=(int)43")
+            },
+            VideoCodec {
+                Codes = cString("CFHD") Count = 1
+                Name = cString("CineForm")
+                Caps = cString("video/x-cineform")
+            },
+            VideoCodec {
+                Codes = cString("DVSDdvsddvc dv25") Count = 4
+                Name = cString("Generic DV")
+                Caps = cString("video/x-dv, systemstream=(boolean)false, dvversion=(int)25")
+            },
+            VideoCodec {
+                Codes = cString("CDVCcdvc") Count = 2
+                Name = cString("Canopus DV")
+                Caps = cString("video/x-dv, systemstream=(boolean)false, dvversion=(int)25")
+            },
+            VideoCodec {
+                Codes = cString("DV50dv50") Count = 2
+                Name = cString("DVCPro50 Video")
+                Caps = cString("video/x-dv, systemstream=(boolean)false, dvversion=(int)50")
+            },
+            VideoCodec {
+                Codes = cString("MSS1") Count = 1
+                Name = cString("Microsoft Windows Media 7 Screen")
+                Caps = cString("video/x-wmv, wmvversion=(int)1, format=(string)MSS1")
+            },
+            VideoCodec {
+                Codes = cString("MSS2") Count = 1
+                Name = cString("Microsoft Windows Media 9 Screen")
+                Caps = cString("video/x-wmv, wmvversion=(int)3, format=(string)MSS2")
+            },
+            VideoCodec {
+                Codes = cString("WMV1") Count = 1
+                Name = cString("Microsoft Windows Media 7")
+                Caps = cString("video/x-wmv, wmvversion=(int)1")
+            },
+            VideoCodec {
+                Codes = cString("WMV2") Count = 1
+                Name = cString("Microsoft Windows Media 8")
+                Caps = cString("video/x-wmv, wmvversion=(int)2")
+            },
+            VideoCodec {
+                Codes = cString("WMV3") Count = 1
+                Name = cString("Microsoft Windows Media 9")
+                Caps = cString("video/x-wmv, wmvversion=(int)3, format=(string)WMV3")
+            },
+            VideoCodec {
+                Codes = cString("WMVA") Count = 1
+                Name = cString("Microsoft Windows Media Advanced Profile")
+                Caps = cString("video/x-wmv, wmvversion=(int)3, format=(string)WMVA")
+            },
+            VideoCodec {
+                Codes = cString("WVC1") Count = 1
+                Name = cString("Microsoft Windows Media VC-1")
+                Caps = cString("video/x-wmv, wmvversion=(int)3, format=(string)WVC1")
+            },
+            VideoCodec {
+                Codes = cString("cvidCVID") Count = 2
+                Name = cString("Cinepak video")
+                Caps = cString("video/x-cinepak")
+            },
+            VideoCodec {
+                Codes = cString("AASC") Count = 1
+                Name = cString("Autodesk Animator")
+                Caps = cString("video/x-aasc")
+            },
+            VideoCodec {
+                Codes = cString("Xxan") Count = 1
+                Name = cString("Xan Wing Commander 4")
+                Caps = cString("video/x-xan, wcversion=(int)4")
+            },
+            VideoCodec {
+                Codes = cString("RT21rt21") Count = 2
+                Name = cString("Intel Video 2")
+                Caps = cString("video/x-indeo, indeoversion=(int)2")
+            },
+            VideoCodec {
+                Codes = cString("IV31IV32iv31iv32") Count = 4
+                Name = cString("Intel Video 3")
+                Caps = cString("video/x-indeo, indeoversion=(int)3")
+            },
+            VideoCodec {
+                Codes = cString("IV41iv41") Count = 2
+                Name = cString("Intel Video 4")
+                Caps = cString("video/x-indeo, indeoversion=(int)4")
+            },
+            VideoCodec {
+                Codes = cString("IV50") Count = 1
+                Name = cString("Intel Video 5")
+                Caps = cString("video/x-indeo, indeoversion=(int)5")
+            },
+            VideoCodec {
+                Codes = cString("MSZH") Count = 1
+                Name = cString("Lossless MSZH Video")
+                Caps = cString("video/x-mszh")
+            },
+            VideoCodec {
+                Codes = cString("ZLIB") Count = 1
+                Name = cString("Lossless zlib video")
+                Caps = cString("video/x-zlib")
+            },
+            VideoCodec {
+                Codes = cString("CLJRcljr") Count = 2
+                Name = cString("Cirrus Logipak AccuPak")
+                Caps = cString("video/x-cirrus-logic-accupak")
+            },
+            VideoCodec {
+                Codes = cString("CYUVcyuv") Count = 2
+                Name = cString("CYUV Lossless")
+                Caps = cString("video/x-compressed-yuv")
+            },
+            VideoCodec {
+                Codes = cString("DUCKPVEZ") Count = 2
+                Name = cString("Duck Truemotion1")
+                Caps = cString("video/x-truemotion, trueversion=(int)1")
+            },
+            VideoCodec {
+                Codes = cString("TM20") Count = 1
+                Name = cString("TrueMotion 2.0")
+                Caps = cString("video/x-truemotion, trueversion=(int)2")
+            },
+            VideoCodec {
+                Codes = cString("VP30vp30VP31vp31VP3 ") Count = 5
+                Name = cString("VP3")
+                Caps = cString("video/x-vp3")
+            },
+            VideoCodec {
+                Codes = cString("ULTIulti") Count = 2
+                Name = cString("IBM UltiMotion")
+                Caps = cString("video/x-ultimotion")
+            },
+            VideoCodec {
+                Codes = cString("TSC2tsc2") Count = 2
+                Name = cString("TechSmith Screen Capture 2")
+                Caps = cString("video/x-tscc, tsccversion=(int)2")
+            },
+            VideoCodec {
+                Codes = cString("VCR1") Count = 1
+                Name = cString("ATI VCR 1")
+                Caps = cString("video/x-ati-vcr, vcrversion=(int)1")
+            },
+            VideoCodec {
+                Codes = cString("VCR2") Count = 1
+                Name = cString("ATI VCR 2")
+                Caps = cString("video/x-ati-vcr, vcrversion=(int)2")
+            },
+            VideoCodec {
+                Codes = cString("ASV1") Count = 1
+                Name = cString("Asus Video 1")
+                Caps = cString("video/x-asus, asusversion=(int)1")
+            },
+            VideoCodec {
+                Codes = cString("ASV2") Count = 1
+                Name = cString("Asus Video 2")
+                Caps = cString("video/x-asus, asusversion=(int)2")
+            },
+            VideoCodec {
+                Codes = cString("MPNGmpngPNG png ") Count = 4
+                Name = cString("PNG image")
+                Caps = cString("image/png")
+            },
+            VideoCodec {
+                Codes = cString("FLV1") Count = 1
+                Name = cString("Flash Video 1")
+                Caps = cString("video/x-flash-video, flvversion=(int)1")
+            },
+            VideoCodec {
+                Codes = cString("drac") Count = 1
+                Name = cString("Dirac")
+                Caps = cString("video/x-dirac")
+            },
+            VideoCodec {
+                Codes = cString("rpzaazprRPZA") Count = 3
+                Name = cString("Apple Video (RPZA)")
+                Caps = cString("video/x-apple-video")
+            },
+            VideoCodec {
+                Codes = cString("FFV1") Count = 1
+                Name = cString("FFmpeg lossless video codec")
+                Caps = cString("video/x-ffv, ffvversion=(int)1")
+            },
+            VideoCodec {
+                Codes = cString("KMVC") Count = 1
+                Name = cString("Karl Morton's video codec")
+                Caps = cString("video/x-kmvc")
+            },
+            VideoCodec {
+                Codes = cString("vp50VP50") Count = 2
+                Name = cString("On2 VP5")
+                Caps = cString("video/x-vp5")
+            },
+            VideoCodec {
+                Codes = cString("vp60VP60vp61VP61Vp62VP62") Count = 6
+                Name = cString("On2 VP6")
+                Caps = cString("video/x-vp6")
+            },
+            VideoCodec {
+                Codes = cString("VP6Fvp6fFLV4") Count = 3
+                Name = cString("On2 VP6")
+                Caps = cString("video/x-vp6-flash")
+            },
+            VideoCodec {
+                Codes = cString("vp70VP70") Count = 2
+                Name = cString("On2 VP7")
+                Caps = cString("video/x-vp7")
+            },
+            VideoCodec {
+                Codes = cString("VP80") Count = 1
+                Name = cString("On2 VP8")
+                Caps = cString("video/x-vp8")
+            },
+            VideoCodec {
+                Codes = cString("LM20") Count = 1
+                Name = cString("Mimic webcam")
+                Caps = cString("video/x-mimic")
+            },
+            VideoCodec {
+                Codes = cString("THEOtheo") Count = 2
+                Name = cString("Theora video codec")
+                Caps = cString("video/x-theora")
+            },
+            VideoCodec {
+                Codes = cString("FPS1") Count = 1
+                Name = cString("Fraps video")
+                Caps = cString("video/x-fraps")
+            },
+            VideoCodec {
+                Codes = cString("DXSBDXSA") Count = 2
+                Name = cString("XSUB subpicture stream")
+                Caps = cString("subpicture/x-xsub")
+            },
+            VideoCodec {
+                Codes = cString("LAGS") Count = 1
+                Name = cString("Lagarith lossless video codec")
+                Caps = cString("video/x-lagarith")
+            },
+            VideoCodec {
+                Codes = cString("M101M102") Count = 2
+                Name = cString("Matrox uncompressed SD video codec")
+                Caps = cString("video/x-m101")
+            }
+        ]
+        for format in formats {
+            if isVideoCode(codec, format.Codes, format.Count) ||
+                (format.Alternate != 0 && codec == format.Alternate) {
+                return namedVideo(name, format.Name, format.Caps)
+            }
+        }
+        return null<*void>()
+    }
+}
+
+fn appendVideoTemplates(caps *void, tags *const u8, size usize) void {
+    // SAFETY: tags contains size readable bytes and caps owns each appended entry.
+    unsafe {
+        var i usize = 0
+        while i < size {
+            const next = CreateVideoCaps(fourCC(tags + i), null<*const VideoStream>(),
+                null<*const VideoFormat>(), null<*void>(), null<*void>(), null<**u8>())
+            if !isNull(next) { appendCaps(caps, next) }
+            i += 4
+        }
+    }
+}
+
+extern c fn CreateVideoTemplateCaps() *void as gst_riff_create_video_template_caps {
+    // SAFETY: the template codes are static strings.
+    unsafe {
+        const caps = newCaps()
+        appendVideoTemplates(caps, cString("3IV1ASV1ASV2CFHDCLJRCSCDCYUVDIB DIV3DIVXDUCKDVSD"), 48)
+        appendVideoTemplates(caps, cString("DV50DX50M4CCFLV1FLV4H263VX1KH264H265HFYUI263I420"), 48)
+        appendVideoTemplates(caps, cString("IV32IV41IV50L263L264M263M4S2MJPGMP42MP43MPEGMPG2"), 48)
+        appendVideoTemplates(caps, cString("MPG4MSZHPNG RLE RT21SP53TM20TSCCULTIUYVYVCR1VCR2"), 48)
+        appendVideoTemplates(caps, cString("VDOWVIVOVMncVP3 VSSHWMV1WMV2WMV3XVIDXxanYUY2YVU9"), 48)
+        appendVideoTemplates(caps, cString("ZLIBcvidh264msvcx263dracFFV1KMVCVP50VP60VP6FVP70"), 48)
+        appendVideoTemplates(caps, cString("VP80LM20RPZATHEOFPS1AASCYV12LOCOZMBVv210r210"), 44)
+        return caps
+    }
+}

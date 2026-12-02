@@ -145,8 +145,9 @@ pub fn build(b: *std.Build) void {
     else
         nativeTarget(b, riff_build, target);
     const riff_inputs = [_][]const u8{
-        "Makefile",      "foundation.package", "foundation.lock", "src/chunk.fn",
-        "src/common.fn", "src/headers.fn",     "src/info.fn",
+        "Makefile",      "foundation.package", "foundation.lock", "src/audio-template.fn",
+        "src/chunk.fn",  "src/common.fn",      "src/dv.fn",       "src/headers.fn",
+        "src/info.fn",   "src/video.fn",       "src/video-codecs.fn",
     };
     for (riff_inputs) |file| riff_build.addFileInput(b.path(b.pathJoin(&.{ riff_path, file })));
     riff_build.addFileInput(b.path("tools/foundation-cc.sh"));
@@ -170,6 +171,7 @@ pub fn build(b: *std.Build) void {
         if (riff) {
             root.addObjectFile(riff_out.path(b, "lib/libsinty_riff.a"));
             root.addCSourceFile(.{ .file = b.path(riff_path ++ "/native/read.c") });
+            root.addCSourceFile(.{ .file = b.path(riff_path ++ "/native/caps.c") });
         }
         const lib = b.addLibrary(.{
             .name = l.name,

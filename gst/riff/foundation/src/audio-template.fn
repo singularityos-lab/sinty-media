@@ -1,0 +1,30 @@
+package sinty.riff
+
+extern c fn createAudioCaps(
+    codec u16,
+    header *void,
+    format *void,
+    extra *void,
+    privateData *void,
+    name **u8,
+    reorder *i32
+) *void as gst_riff_create_audio_caps
+
+extern c fn CreateAudioTemplateCaps() *void as gst_riff_create_audio_template_caps {
+    // SAFETY: null arguments request generic caps, and append takes each result.
+    unsafe {
+        const caps = newCaps()
+        const tags [26]u16 = [
+            49, 85, 80, 1, 26447, 8192, 8193, 255, 6, 7, 10, 2,
+            17, 34, 352, 353, 354, 624, 3, 117, 97, 98, 105, 87,
+            88, 654
+        ]
+        for tag in tags {
+            const next = createAudioCaps(tag, null<*void>(), null<*void>(), null<*void>(),
+                null<*void>(), null<**u8>(), null<*i32>())
+            if !isNull(next) { appendCaps(caps, next) }
+        }
+        appendCaps(caps, simpleCaps(cString("application/x-ogg-avi")))
+        return caps
+    }
+}
