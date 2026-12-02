@@ -1,0 +1,103 @@
+package sinty.controller
+
+struct LfoSetup {
+    Waveform *i32
+    Frequency *f64
+    Period *u64
+    Shift *u64
+    Amplitude *f64
+    Offset *f64
+    Lock *void
+    Callbacks *SourceCallbacks
+}
+
+enum LfoProperty {
+    Id(u32)
+}
+
+extern c fn readEnum(value *const void) i32 as g_value_get_enum
+extern c fn readDouble(value *const void) f64 as g_value_get_double
+extern c fn readUnsigned(value *const void) u64 as g_value_get_uint64
+extern c fn writeEnum(value *void, input i32) void as g_value_set_enum
+extern c fn writeDouble(value *void, input f64) void as g_value_set_double
+extern c fn writeUnsigned(value *void, input u64) void as g_value_set_uint64
+extern c fn initSourceLock(lock *void) void as g_mutex_init
+
+fn selectWave(setup LfoSetup, choices *const SourceCallbacks, wave i32) i32 {
+    if wave < 0 || wave >= 5 return 0
+    const index = usize.From(wave) else { return 0 }
+    // SAFETY: the source owns both callback slots and choices holds one pair per waveform.
+    unsafe {
+        *setup.Callbacks = *(choices + index)
+        *setup.Waveform = wave
+    }
+    1
+}
+
+extern c fn InitializeLfo(setup *const LfoSetup, choices *const SourceCallbacks)
+    void as sinty_controller_initialize_lfo {
+    // SAFETY: the GObject instance owns zeroed state and an uninitialized lock.
+    unsafe {
+        const fields = *setup
+        const defaultWave = selectWave(fields, choices, 0)
+        *fields.Waveform = defaultWave
+        *fields.Frequency = 1.0
+        *fields.Amplitude = 1.0
+        *fields.Period = 1000000000
+        *fields.Shift = 0
+        initSourceLock(fields.Lock)
+    }
+}
+
+extern c fn SetLfoProperty(
+    setup *const LfoSetup,
+    choices *const SourceCallbacks,
+    id u32,
+    value *const void
+) i32 as sinty_controller_set_lfo_property {
+    if id == 0 || id > 5 return 0
+    // SAFETY: property dispatch supplies the instance state and a value of the installed type.
+    unsafe {
+        const fields = *setup
+        if id == 2 {
+            const frequency = readDouble(value)
+            const period = LfoPeriod(frequency)
+            if period == 0 {
+                warnPrecondition(cString("GStreamer-Controller"),
+                    cString("gst_lfo_control_source_set_property"),
+                    cString("((GstClockTime) (GST_SECOND / frequency)) != 0"))
+                return 1
+            }
+            lockPoints(fields.Lock)
+            *fields.Frequency = frequency
+            *fields.Period = period
+            unlockController(fields.Lock)
+            return 1
+        }
+        lockPoints(fields.Lock)
+        match LfoProperty.Id(id) {
+            Id(1): { discard selectWave(fields, choices, readEnum(value)) }
+            Id(3): { *fields.Shift = readUnsigned(value) }
+            Id(4): { *fields.Amplitude = readDouble(value) }
+            _: { *fields.Offset = readDouble(value) }
+        }
+        unlockController(fields.Lock)
+        return 1
+    }
+}
+
+extern c fn GetLfoProperty(state *const LfoState, id u32, value *void)
+    i32 as sinty_controller_get_lfo_property {
+    if id == 0 || id > 5 return 0
+    // SAFETY: value is initialized for this property and the source remains live.
+    unsafe {
+        match LfoProperty.Id(id) {
+            Id(1): writeEnum(value, (*state).Waveform)
+            Id(2): writeDouble(value, (*state).Frequency)
+            Id(3): writeUnsigned(value, (*state).Shift)
+            Id(4): writeDouble(value, (*state).Amplitude)
+            _: writeDouble(value, (*state).Offset)
+        }
+        return 1
+    }
+}
