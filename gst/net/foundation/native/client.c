@@ -210,3 +210,24 @@ void sinty_net_mark_cached_clock(GstClock *clock)
 {
 	GST_OBJECT_FLAG_SET(clock, GST_OBJECT_FLAG_MAY_BE_LEAKED);
 }
+
+GstClock *sinty_net_new_client_object(GType type, const char *name, const char *address,
+				    gint port, GstClockTime base)
+{
+	GstClock *clock = g_object_new(type, "name", name, "address", address,
+				      "port", port, "base-time", base, NULL);
+	gst_object_ref_sink(clock);
+	return clock;
+}
+
+void sinty_net_client_warn_property(GObject *owner, guint id, GParamSpec *spec, gint line)
+{
+	g_log("GStreamer-Net", G_LOG_LEVEL_WARNING, "%s:%d: invalid property id %u for \"%s\" of type '%s' in '%s'",
+		  "../libs/gst/net/gstnetclientclock.c", line, id, spec->name,
+		  G_PARAM_SPEC_TYPE_NAME(spec), G_OBJECT_TYPE_NAME(owner));
+}
+
+void sinty_net_client_assertion(const char *function, const char *expression)
+{
+	g_return_if_fail_warning("GStreamer-Net", function, expression);
+}

@@ -1,0 +1,214 @@
+package sinty.net
+
+struct ClientState {
+    InternalClock *void
+    RoundtripLimit u64
+    MinimumUpdateInterval u64
+    BaseTime u64
+    InternalBaseTime u64
+    Address *u8
+    Port i32
+    QosDscp i32
+    Bus *void
+    IsNtp i32
+    SyncedId usize
+}
+
+enum ClientProperty {
+    Id(u32)
+}
+
+extern c fn clientReadTime(value *const void) u64 as g_value_get_uint64
+extern c fn clientWriteTime(value *void, input u64) void as g_value_set_uint64
+extern c fn clientDuplicateObject(value *const void) *void as g_value_dup_object
+extern c fn warnClientProperty(owner *void, id u32, spec *void, line i32) void
+    as sinty_net_client_warn_property
+extern c fn clockAssertion(function *const u8, expression *const u8) void
+    as sinty_net_client_assertion
+extern c fn clientClockType() usize as gst_net_client_clock_get_type
+extern c fn ntpClockType() usize as gst_ntp_clock_get_type
+extern c fn newClockObject(kind usize, name *const u8, address *const u8, port i32, base u64) *void
+    as sinty_net_new_client_object
+
+fn setClientBase(state *ClientState, base u64) void {
+    // SAFETY: the clock and private state are live for the duration of this call.
+    unsafe {
+        (*state).BaseTime = base
+        const clock = clientSystemClock()
+        (*state).InternalBaseTime = readClock(clock)
+        releaseGstObject(clock)
+    }
+}
+
+extern c fn InitClient(state *ClientState) void as sinty_net_public_client_init {
+    // SAFETY: GObject owns zero-initialized storage for this private state.
+    unsafe {
+        (*state).Port = 5637
+        (*state).Address = duplicateText(cString("127.0.0.1"))
+        (*state).QosDscp = -1
+        (*state).RoundtripLimit = 1000000000
+        (*state).MinimumUpdateInterval = 50000000
+        setClientBase(state, 0)
+    }
+}
+
+extern c fn FinishPublicClient(state *ClientState) void as sinty_net_public_client_finish {
+    // SAFETY: the instance owns its address and bus until finalization.
+    unsafe {
+        freeBytes((*state).Address)
+        (*state).Address = null<*u8>()
+        if !isNull((*state).Bus) {
+            releaseGstObject((*state).Bus)
+            (*state).Bus = null<*void>()
+        }
+    }
+}
+
+extern c fn SetClientProperty(
+    state *ClientState,
+    owner *void,
+    id u32,
+    value *const void,
+    spec *void
+) void as sinty_net_public_client_set {
+    // SAFETY: the instance and value are live. The object lock protects shared fields.
+    unsafe {
+        if id == 6 {
+            setClientBase(state, clientReadTime(value))
+            return
+        }
+        const mutex = clientObjectMutex(owner)
+        lockClient(mutex)
+        var update = false
+        match ClientProperty.Id(id) {
+            Id(1): {
+                freeBytes((*state).Address)
+                (*state).Address = if isNull(providerGetText(value)) {
+                    duplicateText(cString("127.0.0.1"))
+                } else {
+                    providerDuplicateText(value)
+                }
+            }
+            Id(2): { (*state).Port = providerGetInt(value) }
+            Id(3): {
+                (*state).RoundtripLimit = clientReadTime(value)
+                update = true
+            }
+            Id(4): {
+                (*state).MinimumUpdateInterval = clientReadTime(value)
+                update = true
+            }
+            Id(5): {
+                if !isNull((*state).Bus) { releaseGstObject((*state).Bus) }
+                (*state).Bus = clientDuplicateObject(value)
+                update = true
+            }
+            Id(9): {
+                (*state).QosDscp = providerGetInt(value)
+                update = true
+            }
+            _: {
+                unlockClient(mutex)
+                warnClientProperty(owner, id, spec, 1295)
+                return
+            }
+        }
+        unlockClient(mutex)
+        if update { RefreshClientCache((*state).InternalClock) }
+    }
+}
+
+extern c fn GetClientProperty(
+    state *ClientState,
+    owner *void,
+    id u32,
+    value *void,
+    spec *void
+) void as sinty_net_public_client_get {
+    // SAFETY: GObject supplies writable storage for the property.
+    unsafe {
+        const locked = id == 1 || id == 3 || id == 4 || id == 5 || id == 9
+        const mutex = clientObjectMutex(owner)
+        if locked { lockClient(mutex) }
+        match ClientProperty.Id(id) {
+            Id(1): { providerPutText(value, (*state).Address) }
+            Id(2): { providerPutInt(value, (*state).Port) }
+            Id(3): { clientWriteTime(value, (*state).RoundtripLimit) }
+            Id(4): { clientWriteTime(value, (*state).MinimumUpdateInterval) }
+            Id(5): { providerPutObject(value, (*state).Bus) }
+            Id(6): { clientWriteTime(value, (*state).BaseTime) }
+            Id(7): { providerPutObject(value, (*state).InternalClock) }
+            Id(9): { providerPutInt(value, (*state).QosDscp) }
+            _: { warnClientProperty(owner, id, spec, 1356) }
+        }
+        if locked { unlockClient(mutex) }
+    }
+}
+
+extern c fn ClientTime(state *const ClientState) u64 as sinty_net_public_client_time {
+    // SAFETY: the public instance retains its internal clock once attached.
+    unsafe {
+        const clock = (*state).InternalClock
+        const base = (*state).BaseTime
+        if isNull(clock) { return base }
+        if clientClockSynced(clock) == 0 {
+            return adjustClient(clock, internalClockTime(clock),
+                (*state).InternalBaseTime, base, 1, 1)
+        }
+        return readClock(clock)
+    }
+}
+
+fn validClientAddress(function *const u8, address *const u8, port i32, base u64) bool {
+    // SAFETY: the diagnostic consumes static strings and never retains them.
+    unsafe {
+        if isNull(address) {
+            clockAssertion(function, cString("remote_address != NULL"))
+            return false
+        }
+        if port <= 0 {
+            clockAssertion(function, cString("remote_port > 0"))
+            return false
+        }
+        if port > 65535 {
+            clockAssertion(function, cString("remote_port <= G_MAXUINT16"))
+            return false
+        }
+        const none u64 = 18446744073709551615
+        if base == none {
+            clockAssertion(function, cString("base_time != GST_CLOCK_TIME_NONE"))
+            return false
+        }
+        return true
+    }
+}
+
+extern c fn NewNetClient(
+    name *const u8,
+    address *const u8,
+    port i32,
+    base u64
+) *void as gst_net_client_clock_new {
+    // SAFETY: GLib copies the caller's strings into the newly created object.
+    unsafe {
+        if !validClientAddress(cString("gst_net_client_clock_new"), address, port, base) {
+            return null<*void>()
+        }
+        return newClockObject(clientClockType(), name, address, port, base)
+    }
+}
+
+extern c fn NewNtpClient(
+    name *const u8,
+    address *const u8,
+    port i32,
+    base u64
+) *void as gst_ntp_clock_new {
+    // SAFETY: GLib copies the caller's strings into the newly created object.
+    unsafe {
+        if !validClientAddress(cString("gst_ntp_clock_new"), address, port, base) {
+            return null<*void>()
+        }
+        return newClockObject(ntpClockType(), name, address, port, base)
+    }
+}

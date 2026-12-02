@@ -188,7 +188,7 @@ pub fn build(b: *std.Build) void {
         nativeTarget(b, net_build, target);
     const net_inputs = [_][]const u8{
         "Makefile", "foundation.package", "foundation.lock",
-        "src/client-cache.fn", "src/client-lifecycle.fn", "src/client-observation.fn", "src/client-wire.fn", "src/meta.fn", "src/ntp.fn", "src/packet.fn", "src/provider.fn", "src/qos.fn",
+        "src/client-cache.fn", "src/client-class.fn", "src/client-lifecycle.fn", "src/client-observation.fn", "src/client-wire.fn", "src/meta.fn", "src/ntp.fn", "src/packet.fn", "src/provider.fn", "src/qos.fn",
     };
     for (net_inputs) |file|
         net_build.addFileInput(b.path(b.pathJoin(&.{ net_path, file })));

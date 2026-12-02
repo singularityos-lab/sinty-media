@@ -1,4 +1,3 @@
-const std = @import("std");
 const c = @import("../c.zig").c;
 const gtype = @import("../gtype.zig");
 const basic = @import("basic.zig");
@@ -322,20 +321,18 @@ fn priv(s: anytype) *Priv {
     return @ptrCast(@alignCast(p + @as(usize, @bitCast(@as(isize, client_offset)))));
 }
 
+extern fn sinty_net_public_client_init(*Priv) void;
+extern fn sinty_net_public_client_finish(*Priv) void;
+extern fn sinty_net_public_client_set(*Priv, [*c]c.GObject, c.guint, [*c]const c.GValue, [*c]c.GParamSpec) void;
+extern fn sinty_net_public_client_get(*Priv, [*c]c.GObject, c.guint, [*c]c.GValue, [*c]c.GParamSpec) void;
+extern fn sinty_net_public_client_time(*const Priv) c.GstClockTime;
+
 fn clientInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     const s: *Client = @ptrCast(@alignCast(inst));
-    s.priv = @ptrCast(priv(s));
     const p = priv(s);
+    s.priv = @ptrCast(p);
     obj(s).flags |= c.GST_CLOCK_FLAG_CAN_SET_MASTER | c.GST_CLOCK_FLAG_NEEDS_STARTUP_SYNC;
-    p.port = DEFAULT_PORT;
-    p.address = c.g_strdup(DEFAULT_ADDRESS);
-    p.qos_dscp = -1;
-    p.roundtrip_limit = SECOND;
-    p.minimum_update_interval = MIN_UPDATE;
-    const sys = c.gst_system_clock_obtain();
-    p.base_time = 0;
-    p.internal_base_time = c.gst_clock_get_time(sys);
-    c.gst_object_unref(sys);
+    sinty_net_public_client_init(p);
 }
 
 const CacheClock = extern struct {
@@ -361,7 +358,6 @@ const CacheClient = extern struct {
 
 extern fn sinty_net_attach_client_cache(*Client, *const CacheClient) void;
 extern fn sinty_net_detach_client_cache(*Client, *const CacheClient) void;
-extern fn sinty_net_refresh_client_cache([*c]c.GstClock) void;
 
 fn cacheClient(p: *Priv) CacheClient {
     return .{
@@ -418,100 +414,16 @@ fn clientFinalize(o: [*c]c.GObject) callconv(.c) void {
     const p = priv(s);
     const member = cacheClient(p);
     sinty_net_detach_client_cache(s, &member);
-    c.g_free(p.address);
-    p.address = null;
-    if (p.bus != null) c.gst_object_unref(p.bus);
-    p.bus = null;
+    sinty_net_public_client_finish(p);
     client_parent.?.finalize.?(o);
 }
 
 fn clientSet(o: [*c]c.GObject, id: c.guint, v: [*c]const c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
-    const s: *Client = @ptrCast(@alignCast(o));
-    const p = priv(s);
-    var update = false;
-    switch (id) {
-        1 => {
-            lock(s);
-            c.g_free(p.address);
-            p.address = c.g_value_dup_string(v);
-            if (p.address == null) p.address = c.g_strdup(DEFAULT_ADDRESS);
-            unlock(s);
-        },
-        2 => {
-            lock(s);
-            p.port = c.g_value_get_int(v);
-            unlock(s);
-        },
-        3 => {
-            lock(s);
-            p.roundtrip_limit = c.g_value_get_uint64(v);
-            unlock(s);
-            update = true;
-        },
-        4 => {
-            lock(s);
-            p.minimum_update_interval = c.g_value_get_uint64(v);
-            unlock(s);
-            update = true;
-        },
-        5 => {
-            lock(s);
-            if (p.bus != null) c.gst_object_unref(p.bus);
-            p.bus = @ptrCast(@alignCast(c.g_value_dup_object(v)));
-            unlock(s);
-            update = true;
-        },
-        6 => {
-            p.base_time = c.g_value_get_uint64(v);
-            const sys = c.gst_system_clock_obtain();
-            p.internal_base_time = c.gst_clock_get_time(sys);
-            c.gst_object_unref(sys);
-        },
-        9 => {
-            lock(s);
-            p.qos_dscp = c.g_value_get_int(v);
-            unlock(s);
-            update = true;
-        },
-        else => warnInvalid(o, id, spec, 1295),
-    }
-    if (update) sinty_net_refresh_client_cache(p.internal_clock);
+    sinty_net_public_client_set(priv(o), o, id, v, spec);
 }
 
 fn clientGet(o: [*c]c.GObject, id: c.guint, v: [*c]c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
-    const s: *Client = @ptrCast(@alignCast(o));
-    const p = priv(s);
-    switch (id) {
-        1 => {
-            lock(s);
-            c.g_value_set_string(v, p.address);
-            unlock(s);
-        },
-        2 => c.g_value_set_int(v, p.port),
-        3 => {
-            lock(s);
-            c.g_value_set_uint64(v, p.roundtrip_limit);
-            unlock(s);
-        },
-        4 => {
-            lock(s);
-            c.g_value_set_uint64(v, p.minimum_update_interval);
-            unlock(s);
-        },
-        5 => {
-            lock(s);
-            c.g_value_set_object(v, p.bus);
-            unlock(s);
-        },
-        6 => c.g_value_set_uint64(v, p.base_time),
-        7 => c.g_value_set_object(v, p.internal_clock),
-        9 => {
-            lock(s);
-            c.g_value_set_int(v, p.qos_dscp);
-            unlock(s);
-        },
-        else => warnInvalid(o, id, spec, 1356),
-    }
+    sinty_net_public_client_get(priv(o), o, id, v, spec);
 }
 
 fn clientConstructed(o: [*c]c.GObject) callconv(.c) void {
@@ -523,13 +435,7 @@ fn clientConstructed(o: [*c]c.GObject) callconv(.c) void {
 }
 
 fn clientInternalTime(k: [*c]c.GstClock) callconv(.c) c.GstClockTime {
-    const p = priv(k);
-    if (p.internal_clock == null) return p.base_time;
-    if (c.gst_clock_is_synced(p.internal_clock) == 0) {
-        const now = c.gst_clock_get_internal_time(p.internal_clock);
-        return c.gst_clock_adjust_with_calibration(p.internal_clock, now, p.internal_base_time, p.base_time, 1, 1);
-    }
-    return c.gst_clock_get_time(p.internal_clock);
+    return sinty_net_public_client_time(priv(k));
 }
 
 fn clientClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
@@ -566,20 +472,6 @@ pub export fn gst_net_client_clock_get_type() c.GType {
     }.f);
 }
 
-fn checkNew(comptime F: []const u8, addr: [*c]const u8, port: c.gint, base: u64) bool {
-    if (!basic.that(addr != null, F, "remote_address != NULL")) return false;
-    if (!basic.that(port > 0, F, "remote_port > 0")) return false;
-    if (!basic.that(port <= 65535, F, "remote_port <= G_MAXUINT16")) return false;
-    return basic.that(base != NONE, F, "base_time != GST_CLOCK_TIME_NONE");
-}
-
-pub export fn gst_net_client_clock_new(name: [*c]const u8, addr: [*c]const u8, port: c.gint, base: c.GstClockTime) [*c]c.GstClock {
-    if (!checkNew("gst_net_client_clock_new", addr, port, base)) return null;
-    const r = c.g_object_new(gst_net_client_clock_get_type(), "name", name, "address", addr, "port", port, "base-time", base, @as(?*anyopaque, null));
-    _ = c.gst_object_ref_sink(r);
-    return @ptrCast(@alignCast(r));
-}
-
 fn ntpInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     priv(inst).is_ntp = 1;
 }
@@ -592,11 +484,4 @@ pub export fn gst_ntp_clock_get_type() c.GType {
             return gtype.object(gst_net_client_clock_get_type, "GstNtpClock", c.GstNtpClockClass, c.GstNtpClock, ntpClassInit, ntpInit, 0);
         }
     }.f);
-}
-
-pub export fn gst_ntp_clock_new(name: [*c]const u8, addr: [*c]const u8, port: c.gint, base: c.GstClockTime) [*c]c.GstClock {
-    if (!checkNew("gst_ntp_clock_new", addr, port, base)) return null;
-    const r = c.g_object_new(gst_ntp_clock_get_type(), "name", name, "address", addr, "port", port, "base-time", base, @as(?*anyopaque, null));
-    _ = c.gst_object_ref_sink(r);
-    return @ptrCast(@alignCast(r));
 }
