@@ -1,0 +1,81 @@
+package sinty.riff
+
+struct Mapping {
+    Memory *void
+    Flags u32 = 0
+    Data *u8
+    Size usize = 0
+    Capacity usize = 0
+    User0 *void
+    User1 *void
+    User2 *void
+    User3 *void
+    Reserved0 *void
+    Reserved1 *void
+    Reserved2 *void
+    Reserved3 *void
+}
+
+extern c fn mapBuffer(buf *void, &map Mapping) i32 as sinty_riff_map
+extern c fn unmapBuffer(buf *void, &map Mapping) void as gst_buffer_unmap
+extern c fn releaseBuffer(buf *void) void as gst_buffer_unref
+extern c fn bufferSize(buf *void) usize as gst_buffer_get_size
+extern c fn copyRegion(buf *void, offset usize, size usize) *void as sinty_riff_copy_region
+extern c fn duplicateBytes(data *const u8, size usize) *u8 as g_memdup2
+extern c fn critical(name *const u8, expression *const u8) void as sinty_riff_critical
+extern c fn initDebug() void as sinty_riff_init_debug
+
+extern c fn Init() void as gst_riff_init {
+    initDebug()
+}
+
+fn requireRiff(ok bool, name *const u8, expression *const u8) bool {
+    if ok return true
+    // SAFETY: name and expression are static strings.
+    unsafe { critical(name, expression) }
+    false
+}
+
+fn blankMap() Mapping {
+    // SAFETY: these fields are initialized by GStreamer before the map is read.
+    unsafe {
+        const empty = null<*void>()
+        return Mapping {
+            Memory = empty Data = null<*u8>()
+            User0 = empty User1 = empty User2 = empty User3 = empty
+            Reserved0 = empty Reserved1 = empty Reserved2 = empty Reserved3 = empty
+        }
+    }
+}
+
+fn readHalf(data *const u8) u16 {
+    // SAFETY: the parser only reads this value when two bytes are available.
+    unsafe { return u16.From(*data) | (u16.From(*(data + 1)) << 8) }
+}
+
+fn readWord(data *const u8) u32 {
+    // SAFETY: the parser only reads this value when four contiguous bytes are available.
+    unsafe {
+        const lo = u32.From(readHalf(data))
+        const hi = u32.From(readHalf(data + 2))
+        return lo | (hi << 16)
+    }
+}
+
+fn setWord(data *u8, value u32) void {
+    var rest = value
+    var i usize = 0
+    // SAFETY: the cloned header has four writable bytes at data.
+    unsafe {
+        while i < 4 {
+            const octet = u8.From(rest & 255) else { panic("RIFF byte out of range") }
+            *(data + i) = octet
+            rest >>= 8
+            i += 1
+        }
+    }
+}
+
+fn fourCC(data *const u8) u32 {
+    readWord(data)
+}

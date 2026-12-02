@@ -1,0 +1,102 @@
+package sinty.riff
+
+extern c fn newTags() *void as gst_tag_list_new_empty
+extern c fn emptyTags(list *void) i32 as gst_tag_list_is_empty
+extern c fn releaseTags(list *void) void as gst_tag_list_unref
+extern c fn tagUTF8(data *const u8, size i32) *u8 as sinty_riff_tag_utf8
+extern c fn stringTag(tag *const u8) i32 as sinty_riff_string_tag
+extern c fn appendString(list *void, tag *const u8, value *const u8) void
+    as sinty_riff_add_string
+extern c fn deserializeTag(list *void, tag *const u8, value *const u8) void
+    as sinty_riff_deserialize_tag
+extern c fn freeString(data *u8) void as g_free
+
+struct InfoTag {
+    Tag u32
+    Name *const u8
+}
+
+fn infoTag(tag u32) *const u8 {
+    // SAFETY: all tag names are static NUL-terminated strings.
+    unsafe {
+        const tags [14]InfoTag = [
+            InfoTag { Tag = 1280459081 Name = cString("location") },
+            InfoTag { Tag = 1380008265 Name = cString("album-artist") },
+            InfoTag { Tag = 1414676809 Name = cString("artist") },
+            InfoTag { Tag = 1414349641 Name = cString("comment") },
+            InfoTag { Tag = 1347371849 Name = cString("copyright") },
+            InfoTag { Tag = 1146241865 Name = cString("datetime") },
+            InfoTag { Tag = 1380861769 Name = cString("genre") },
+            InfoTag { Tag = 1497713481 Name = cString("keywords") },
+            InfoTag { Tag = 1296125513 Name = cString("title") },
+            InfoTag { Tag = 1146245193 Name = cString("album") },
+            InfoTag { Tag = 1245860681 Name = cString("album-artist") },
+            InfoTag { Tag = 1413894985 Name = cString("encoder") },
+            InfoTag { Tag = 1129468745 Name = cString("isrc") },
+            InfoTag { Tag = 1263686729 Name = cString("track-number") }
+        ]
+        for option in tags {
+            if option.Tag == tag return option.Name
+        }
+        return null<*const u8>()
+    }
+}
+
+fn appendInfo(list *void, name *const u8, bytes *const u8, size usize) void {
+    const length = i32.From(size) else { return }
+    // SAFETY: bytes spans the declared available data and UTF-8 conversion owns the result.
+    unsafe {
+        const value = tagUTF8(bytes, length)
+        if isNull(value) return
+        if stringTag(name) != 0 {
+            appendString(list, name, value)
+        } else {
+            deserializeTag(list, name, value)
+        }
+        freeString(value)
+    }
+}
+
+fn readInfo(list *void, data *const u8, size usize) void {
+    var cursor = data
+    var remaining = size
+    const uppercaseMask u32 = 3755991007
+    // SAFETY: remaining tracks the bounded mapped bytes starting at cursor.
+    unsafe {
+        while remaining > 8 {
+            const tag = readWord(cursor) & uppercaseMask
+            const length = usize.From(readWord(cursor + 4))
+            remaining -= 8
+            cursor = cursor + 8
+            const actual = length if length < remaining else remaining
+            const name = infoTag(tag)
+            if !isNull(name) && *cursor != 0 { appendInfo(list, name, cursor, actual) }
+            const aligned = evenChunk(actual)
+            const consumed = aligned if aligned < remaining else remaining
+            cursor = cursor + consumed
+            remaining -= consumed
+        }
+    }
+}
+
+extern c fn ParseInfo(element *void, buf *void, out **void) void as gst_riff_parse_info {
+    discard element
+    // SAFETY: the mapped bytes are consumed before unmap and out is checked before use.
+    unsafe {
+        if !requireRiff(!isNull(out), cString("gst_riff_parse_info"), cString("_taglist != NULL")) {
+            return
+        }
+        *out = null<*void>()
+        if isNull(buf) return
+        var map = blankMap()
+        if mapBuffer(buf, &map) == 0 return
+        const list = newTags()
+        readInfo(list, map.Data, map.Size)
+        unmapBuffer(buf, &map)
+        if emptyTags(list) != 0 {
+            releaseTags(list)
+        } else {
+            *out = list
+        }
+    }
+}

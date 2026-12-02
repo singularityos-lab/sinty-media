@@ -13,7 +13,7 @@ project := $(out)/foundation
 manifests := foundation.package foundation.lock
 sources := $(wildcard src/*.fn)
 linker := ../../../tools/foundation-cc.sh
-archiver := native/zig-ar.sh
+archiver := ../../../tools/foundation-ar.sh
 
 .PHONY: all check
 
@@ -31,7 +31,7 @@ $(project)/foundation.package: $(sources) $(manifests) Makefile
 	cp foundation.package "$@"
 
 $(core): $(project)/foundation.package $(linker) $(archiver)
-	SINTY_FFT_ZIG="$(ZIG)" SINTY_NATIVE_CC="$(CC)" \
+	SINTY_NATIVE_ZIG="$(ZIG)" SINTY_NATIVE_CC="$(CC)" \
 		SINTY_NATIVE_FLAGS="$(CPPFLAGS) $(CFLAGS) -flto=thin -ffp-contract=off" \
 		SINTY_NATIVE_OBJECTS="" SINTY_NATIVE_LIBS="" \
 		FOUNDATION_C_COMPILER="$(abspath $(linker))" FOUNDATION_ARCHIVER="$(abspath $(archiver))" \

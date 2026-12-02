@@ -129,11 +129,29 @@ pub fn build(b: *std.Build) void {
     else
         nativeTarget(b, fft_build, target);
     const fft_inputs = [_][]const u8{
-        "Makefile", "foundation.package", "foundation.lock", "src/length.fn", "src/window.fn", "src/twiddle.fn", "src/work.fn", "src/f64.fn", "src/real-f64.fn", "native/zig-ar.sh", "src/half.fn",
+        "Makefile", "foundation.package", "foundation.lock", "src/length.fn", "src/window.fn", "src/twiddle.fn", "src/work.fn", "src/f64.fn", "src/real-f64.fn", "src/half.fn",
     };
     for (fft_inputs) |file| fft_build.addFileInput(b.path(b.pathJoin(&.{ fft_path, file })));
     fft_build.addFileInput(b.path("tools/foundation-cc.sh"));
+    fft_build.addFileInput(b.path("tools/foundation-ar.sh"));
     const fft_out = fft_build.addPrefixedOutputDirectoryArg("BUILD_DIR=", "fft");
+
+    const riff_path = "gst/riff/foundation";
+    const riff_build = b.addSystemCommand(&.{ "make", "-C", riff_path });
+    riff_build.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
+    riff_build.addArg(b.fmt("ZIG={s}", .{b.graph.zig_exe}));
+    if (target.query.isNativeTriple())
+        riff_build.addArg(b.fmt("CC={s} cc", .{b.graph.zig_exe}))
+    else
+        nativeTarget(b, riff_build, target);
+    const riff_inputs = [_][]const u8{
+        "Makefile",      "foundation.package", "foundation.lock", "src/chunk.fn",
+        "src/common.fn", "src/headers.fn",     "src/info.fn",
+    };
+    for (riff_inputs) |file| riff_build.addFileInput(b.path(b.pathJoin(&.{ riff_path, file })));
+    riff_build.addFileInput(b.path("tools/foundation-cc.sh"));
+    riff_build.addFileInput(b.path("tools/foundation-ar.sh"));
+    const riff_out = riff_build.addPrefixedOutputDirectoryArg("BUILD_DIR=", "riff");
 
     for (libs) |l| {
         const root = gstModule(b, l.root, target, optimize, l.system);
@@ -147,6 +165,11 @@ pub fn build(b: *std.Build) void {
         if (fft) {
             root.addObjectFile(fft_out.path(b, "lib/libsinty_fft.a"));
             root.addCSourceFile(.{ .file = b.path(fft_path ++ "/native/convert.c") });
+        }
+        const riff = std.mem.eql(u8, l.name, "gstriff-1.0");
+        if (riff) {
+            root.addObjectFile(riff_out.path(b, "lib/libsinty_riff.a"));
+            root.addCSourceFile(.{ .file = b.path(riff_path ++ "/native/read.c") });
         }
         const lib = b.addLibrary(.{
             .name = l.name,
@@ -164,6 +187,12 @@ pub fn build(b: *std.Build) void {
             lib.lto = .thin;
             lib.setVersionScript(b.path(fft_path ++ "/native/exports.map"));
             b.step("fft", "build the GStreamer FFT library").dependOn(&inst.step);
+        }
+        if (riff) {
+            lib.lto = .thin;
+            lib.forceUndefinedSymbol("gst_riff_init");
+            lib.setVersionScript(b.path(riff_path ++ "/native/exports.map"));
+            b.step("riff", "build the GStreamer RIFF library").dependOn(&inst.step);
         }
         const tm = gstModule(b, l.root, target, optimize, l.system);
         tm.addOptions("config", config);

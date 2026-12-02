@@ -1,0 +1,166 @@
+package sinty.riff
+
+extern c fn shortHeader(size usize) *u8 as sinty_riff_short_header
+extern c fn badSignature(tag u32) *u8 as sinty_riff_bad_signature
+extern c fn wrongType(element *void, debug *u8, line i32) void as sinty_riff_wrong_type
+
+fn isRiff(tag u32) bool {
+    // SAFETY: the FourCC literals have four readable bytes.
+    unsafe {
+        return tag == fourCC(cString("RIFF")) || tag == fourCC(cString("AVF0")) ||
+            tag == fourCC(cString("RF64"))
+    }
+}
+
+fn fileHeader(element *void, &bytes [u8], size usize, doc *u32) i32 {
+    // SAFETY: bytes holds the mapped prefix and doc is a validated output pointer.
+    unsafe {
+        if size < 12 {
+            wrongType(element, shortHeader(size), 252)
+            return 0
+        }
+        const data = bytes.pointer
+        const tag = readWord(data)
+        if !isRiff(tag) {
+            wrongType(element, badSignature(tag), 261)
+            return 0
+        }
+        *doc = readWord(data + 8)
+    }
+    1
+}
+
+extern c fn ParseFileHeader(element *void, buf *void, doc *u32)
+    i32 as gst_riff_parse_file_header {
+    // SAFETY: the caller transfers a reference to buf when the arguments are valid.
+    unsafe {
+        const name = cString("gst_riff_parse_file_header")
+        if !requireRiff(!isNull(buf), name, cString("buf != NULL")) return 0
+        if !requireRiff(!isNull(doc), name, cString("doctype != NULL")) return 0
+        var prefix [12]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        const result = readFilePrefix(element, buf, &prefix, doc)
+        releaseBuffer(buf)
+        return result
+    }
+}
+
+fn readFilePrefix(element *void, buf *void, &prefix [u8], doc *u32) i32 {
+    // SAFETY: prefix provides 12 bytes and remains writable until the extraction returns.
+    unsafe {
+        const size = extractBuffer(buf, 0, prefix.pointer, 12)
+        return fileHeader(element, &prefix, size, doc)
+    }
+}
+
+fn duplicateHeader(buf *void, minimum usize, &map Mapping) *u8 {
+    // SAFETY: a successful map is returned live with the duplicate, otherwise buf is consumed.
+    unsafe {
+        if mapBuffer(buf, &map) != 0 {
+            if map.Size >= minimum return duplicateBytes(map.Data, map.Size)
+            unmapBuffer(buf, &map)
+        }
+        releaseBuffer(buf)
+        return null<*u8>()
+    }
+}
+
+extern c fn ParseStreamHeader(element *void, buf *void, header **u8)
+    i32 as gst_riff_parse_strh {
+    discard element
+    // SAFETY: the cloned header contains the ABI-checked scale and rate fields.
+    unsafe {
+        const name = cString("gst_riff_parse_strh")
+        if !requireRiff(!isNull(buf), name, cString("buf != NULL")) return 0
+        if !requireRiff(!isNull(header), name, cString("_strh != NULL")) return 0
+        var map = blankMap()
+        const data = duplicateHeader(buf, 48, &map)
+        if isNull(data) return 0
+        unmapBuffer(buf, &map)
+        releaseBuffer(buf)
+        if readWord(data + 20) == 0 { setWord(data + 20, 1) }
+        if readWord(data + 24) == 0 { setWord(data + 24, 1) }
+        *header = data
+    }
+    1
+}
+
+fn checkStreamFormat(buf *void, header **u8, extra **void, name *const u8) bool {
+    // SAFETY: the passed name and the diagnostic arguments are static strings.
+    unsafe {
+        if !requireRiff(!isNull(buf), name, cString("buf != NULL")) return false
+        if !requireRiff(!isNull(header), name, cString("_strf != NULL")) return false
+        if !requireRiff(!isNull(extra), name, cString("data != NULL")) return false
+    }
+    true
+}
+
+extern c fn ParseVideoHeader(element *void, buf *void, header **u8, extra **void)
+    i32 as gst_riff_parse_strf_vids {
+    discard element
+    // SAFETY: the duplicate spans at least the 40-byte ABI-checked video header.
+    unsafe {
+        if !checkStreamFormat(buf, header, extra, cString("gst_riff_parse_strf_vids")) return 0
+        const minimum usize = 40
+        var map = blankMap()
+        const data = duplicateHeader(buf, minimum, &map)
+        if isNull(data) return 0
+        const size = map.Size
+        unmapBuffer(buf, &map)
+        if usize.From(readWord(data)) > size {
+            const length = u32.From(size) else { panic("RIFF video length out of range") }
+            setWord(data, length)
+        }
+        *extra = null<*void>()
+        if minimum < size { *extra = copyRegion(buf, minimum, size - minimum) }
+        releaseBuffer(buf)
+        *header = data
+    }
+    1
+}
+
+fn audioExtra(buf *void, &map Mapping) *void {
+    const start usize = 18
+    // SAFETY: the extra-length word lies within the checked mapped audio header.
+    unsafe {
+        if map.Size <= start return null<*void>()
+        const declared = usize.From(readHalf(map.Data + 16))
+        const available = map.Size - start
+        const length = declared if declared < available else available
+        if length == 0 return null<*void>()
+        return copyRegion(buf, start, length)
+    }
+}
+
+extern c fn ParseAudioHeader(element *void, buf *void, header **u8, extra **void)
+    i32 as gst_riff_parse_strf_auds {
+    discard element
+    // SAFETY: audioExtra reads the map before it is released.
+    unsafe {
+        if !checkStreamFormat(buf, header, extra, cString("gst_riff_parse_strf_auds")) return 0
+        var map = blankMap()
+        const data = duplicateHeader(buf, 16, &map)
+        if isNull(data) return 0
+        *extra = audioExtra(buf, &map)
+        unmapBuffer(buf, &map)
+        releaseBuffer(buf)
+        *header = data
+    }
+    1
+}
+
+extern c fn ParseDVHeader(element *void, buf *void, header **u8, extra **void)
+    i32 as gst_riff_parse_strf_iavs {
+    discard element
+    // SAFETY: a successful header clone transfers storage and the source buffer is consumed.
+    unsafe {
+        if !checkStreamFormat(buf, header, extra, cString("gst_riff_parse_strf_iavs")) return 0
+        var map = blankMap()
+        const data = duplicateHeader(buf, 32, &map)
+        if isNull(data) return 0
+        unmapBuffer(buf, &map)
+        releaseBuffer(buf)
+        *header = data
+        *extra = null<*void>()
+    }
+    1
+}

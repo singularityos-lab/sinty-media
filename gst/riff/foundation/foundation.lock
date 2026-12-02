@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root sinty.riff 0.1.0
+target linux
+native c sinty_riff - sha256:457a89d063fa05af546c77968a50ae9142a9c60f2643f5e760c23a5b6a36841f

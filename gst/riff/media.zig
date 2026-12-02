@@ -1,6 +1,5 @@
 const std = @import("std");
 const c = @import("../c.zig").c;
-const read = @import("read.zig");
 
 comptime {
     @import("../abi.zig").check(@This());

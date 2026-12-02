@@ -1,0 +1,153 @@
+package sinty.riff
+
+struct Chunk {
+    Tag u32 = 0
+    Length u32 = 0
+}
+
+extern c fn extractBuffer(buf *void, offset usize, data *u8, size usize)
+    usize as gst_buffer_extract
+struct Pulled {
+    Buffer *void
+}
+
+extern c fn pullRange(pad *void, offset u64, size u32, &out Pulled)
+    i32 as sinty_riff_pull
+
+fn readChunkHeader(buf *void, offset usize, &chunk Chunk) bool {
+    var bytes [8]u8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    return extractChunkHeader(buf, offset, &chunk, &bytes)
+}
+
+fn extractChunkHeader(buf *void, offset usize, &chunk Chunk, &bytes [u8]) bool {
+    // SAFETY: bytes holds eight writable bytes throughout the extraction.
+    unsafe {
+        const data = bytes.pointer
+        if extractBuffer(buf, offset, data, 8) != 8 return false
+        chunk.Tag = readWord(data)
+        chunk.Length = readWord(data + 4)
+    }
+    true
+}
+
+fn evenChunk(size usize) usize {
+    size + (size & 1)
+}
+
+fn chunkAdvance(offset u64, size u32) u64 {
+    const n = u64.From(size)
+    const advance = n + (n & 1) + 8
+    const maximum u64 = 18446744073709551615
+    const limit = maximum - advance
+    if offset > limit return offset - limit - 1
+    offset + advance
+}
+
+fn isJunk(tag u32) bool {
+    // SAFETY: both FourCC literals provide four readable bytes.
+    unsafe { return tag == fourCC(cString("JUNK")) || tag == fourCC(cString("JUNQ")) }
+}
+
+fn pulledHeader(pad *void, offset u64, &chunk Chunk) i32 {
+    // SAFETY: a successful pull gives the caller an owned buffer.
+    unsafe {
+        var pulled = Pulled { Buffer = null<*void>() }
+        const status = pullRange(pad, offset, 8, &pulled)
+        if status != 0 return status
+        const buf = pulled.Buffer
+        const complete = readChunkHeader(buf, 0, &chunk)
+        releaseBuffer(buf)
+        if !complete return -3
+    }
+    0
+}
+
+fn pullChunkData(pad *void, offset u64, size u32, out **void) i32 {
+    // SAFETY: a successful pull is transferred through out or released if incomplete.
+    unsafe {
+        var pulled = Pulled { Buffer = null<*void>() }
+        const status = pullRange(pad, offset + 8, size, &pulled)
+        if status != 0 return status
+        const buf = pulled.Buffer
+        if bufferSize(buf) < usize.From(size) {
+            releaseBuffer(buf)
+            return -3
+        }
+        *out = buf
+    }
+    0
+}
+
+fn nextChunk(pad *void, offset *usize, tag *u32, out **void) i32 {
+    // SAFETY: all output pointers were checked by the public entry point.
+    unsafe {
+        while true {
+            const start = u64.From(*offset)
+            var chunk = Chunk {}
+            const status = pulledHeader(pad, start, &chunk)
+            if status != 0 return status
+            *tag = chunk.Tag
+            const next = usize.From(chunkAdvance(start, chunk.Length))
+            if isJunk(chunk.Tag) {
+                *offset = next
+                continue
+            }
+            const result = pullChunkData(pad, start, chunk.Length, out)
+            if result == 0 { *offset = next }
+            return result
+        }
+    }
+    -3
+}
+
+extern c fn ReadChunk(element *void, pad *void, offset *usize, tag *u32, out **void)
+    i32 as gst_riff_read_chunk {
+    // SAFETY: GLib owns the diagnostic strings and the validated outputs stay live.
+    unsafe {
+        const name = cString("gst_riff_read_chunk")
+        if !requireRiff(!isNull(element), name, cString("element != NULL")) return -5
+        if !requireRiff(!isNull(pad), name, cString("pad != NULL")) return -5
+        if !requireRiff(!isNull(offset), name, cString("_offset != NULL")) return -5
+        if !requireRiff(!isNull(tag), name, cString("tag != NULL")) return -5
+        if !requireRiff(!isNull(out), name, cString("_chunk_data != NULL")) return -5
+    }
+    nextChunk(pad, offset, tag, out)
+}
+
+fn parseChunkData(buf *void, offset *u32, tag *u32, out **void) i32 {
+    // SAFETY: caller validated all output pointers. Copies are clipped to the buffer bounds.
+    unsafe {
+        *out = null<*void>()
+        *tag = 0
+        const total = bufferSize(buf)
+        const start = usize.From(*offset)
+        if start > total || total - start < 8 return 0
+        var chunk = Chunk {}
+        if !readChunkHeader(buf, start, &chunk) return 0
+        if chunk.Length > 2147483647 return 0
+        const data = start + 8
+        const desired = usize.From(chunk.Length)
+        const available = total - data
+        const size = desired if desired < available else available
+        if size != 0 { *out = copyRegion(buf, data, size) }
+        *tag = chunk.Tag
+        const next = u64.From(data) + u64.From(evenChunk(size))
+        const parsed = u32.From(next & 4294967295) else { panic("RIFF offset out of range") }
+        *offset = parsed
+    }
+    1
+}
+
+extern c fn ParseChunk(element *void, buf *void, offset *u32, tag *u32, out **void)
+    i32 as gst_riff_parse_chunk {
+    // SAFETY: diagnostic strings are borrowed only for the GLib call.
+    unsafe {
+        const name = cString("gst_riff_parse_chunk")
+        if !requireRiff(!isNull(element), name, cString("element != NULL")) return 0
+        if !requireRiff(!isNull(buf), name, cString("buf != NULL")) return 0
+        if !requireRiff(!isNull(offset), name, cString("_offset != NULL")) return 0
+        if !requireRiff(!isNull(tag), name, cString("_fourcc != NULL")) return 0
+        if !requireRiff(!isNull(out), name, cString("chunk_data != NULL")) return 0
+    }
+    parseChunkData(buf, offset, tag, out)
+}
