@@ -1,0 +1,354 @@
+package sinty.fft
+
+struct ComplexF64 {
+    R f64
+    I f64
+}
+
+extern c fn allocateF64(n usize, size usize) *ComplexF64 as g_malloc_n
+extern c fn releaseF64(data *void) void as g_free
+
+fn radix2F64(out *ComplexF64, tw *const ComplexF64, stride usize, m usize, n usize) void {
+    // SAFETY: the radix-two stage has two output lanes of m elements and two live inputs.
+    unsafe {
+        const size = m * 2
+        const limit = out + n
+        var block = out
+        while block != limit {
+            var x = block
+            var y = block + m
+            var wa = tw
+            const end = y
+            while x != end {
+                const a = *x
+                const b = *y
+                const w = *wa
+                const r = b.R * w.R - b.I * w.I
+                const i = b.R * w.I + b.I * w.R
+                *y = ComplexF64 { R = a.R - r I = a.I - i }
+                *x = ComplexF64 { R = a.R + r I = a.I + i }
+                x = x + 1
+                y = y + 1
+                wa = wa + stride
+            }
+            block = block + size
+        }
+    }
+}
+
+fn radix3F64(out *ComplexF64, tw *const ComplexF64, stride usize, m usize, n usize) void {
+    // SAFETY: the stage partitions three output lanes and uses the plan's twiddle table.
+    unsafe {
+        const stepB = stride * 2
+        const epi = (*(tw + stride * m)).I
+        const size = m * 3
+        const limit = out + n
+        var block = out
+        while block != limit {
+            var x = block
+            var y = block + m
+            var z = y + m
+            var wa = tw
+            var wb = tw
+            const end = y
+            while x != end {
+                const a = *x
+                const v = *y
+                const w = *z
+                const u = *wa
+                const t = *wb
+                const br = v.R * u.R - v.I * u.I
+                const bi = v.R * u.I + v.I * u.R
+                const cr = w.R * t.R - w.I * t.I
+                const ci = w.R * t.I + w.I * t.R
+                const sr = br + cr
+                const si = bi + ci
+                const dr = (br - cr) * epi
+                const di = (bi - ci) * epi
+                const yr = a.R - sr * 0.5
+                const yi = a.I - si * 0.5
+                *x = ComplexF64 { R = a.R + sr I = a.I + si }
+                *z = ComplexF64 { R = yr + di I = yi - dr }
+                *y = ComplexF64 { R = yr - di I = yi + dr }
+                x = x + 1
+                y = y + 1
+                z = z + 1
+                wa = wa + stride
+                wb = wb + stepB
+            }
+            block = block + size
+        }
+    }
+}
+
+fn radix4F64(
+    out *ComplexF64,
+    tw *const ComplexF64,
+    stride usize,
+    m usize,
+    n usize,
+    inverse bool
+) void {
+    // SAFETY: the stage partitions four output lanes and uses the plan's twiddle table.
+    unsafe {
+        const stepB = stride * 2
+        const stepC = stride * 3
+        const size = m * 4
+        const limit = out + n
+        var block = out
+        while block != limit {
+            var x = block
+            var y = block + m
+            var z = y + m
+            var w = z + m
+            var ra = tw
+            var rb = tw
+            var rc = tw
+            const end = y
+            while x != end {
+                const a = *x
+                const b = *y
+                const c = *z
+                const d = *w
+                const wa = *ra
+                const wb = *rb
+                const wc = *rc
+                const br = b.R * wa.R - b.I * wa.I
+                const bi = b.R * wa.I + b.I * wa.R
+                const cr = c.R * wb.R - c.I * wb.I
+                const ci = c.R * wb.I + c.I * wb.R
+                const dr = d.R * wc.R - d.I * wc.I
+                const di = d.R * wc.I + d.I * wc.R
+                const sr = br + dr
+                const si = bi + di
+                const er = br - dr
+                const ei = bi - di
+                const pr = a.R + cr
+                const pi = a.I + ci
+                const qr = a.R - cr
+                const qi = a.I - ci
+                *x = ComplexF64 { R = pr + sr I = pi + si }
+                *z = ComplexF64 { R = pr - sr I = pi - si }
+                const left = ComplexF64 { R = qr + ei I = qi - er }
+                const right = ComplexF64 { R = qr - ei I = qi + er }
+                *y = right if inverse else left
+                *w = left if inverse else right
+                x = x + 1
+                y = y + 1
+                z = z + 1
+                w = w + 1
+                ra = ra + stride
+                rb = rb + stepB
+                rc = rc + stepC
+            }
+            block = block + size
+        }
+    }
+}
+
+fn radix5F64(out *ComplexF64, tw *const ComplexF64, stride usize, m usize, n usize) void {
+    // SAFETY: the radix-five stage has five corresponding lanes and twiddle positions.
+    unsafe {
+        const a = *(tw + stride * m)
+        const b = *(tw + 2 * stride * m)
+        const size = m * 5
+        const stepB = stride * 2
+        const stepC = stride * 3
+        const stepD = stride * 4
+        const limit = out + n
+        var block = out
+        while block != limit {
+            var x = block
+            var y = x + m
+            var z = y + m
+            var u = z + m
+            var v = u + m
+            var r1 = tw
+            var r2 = tw
+            var r3 = tw
+            var r4 = tw
+            const end = y
+            while x != end {
+                const f0 = *x
+                const f1 = *y
+                const f2 = *z
+                const f3 = *u
+                const f4 = *v
+                const w1 = *r1
+                const w2 = *r2
+                const w3 = *r3
+                const w4 = *r4
+                const br = f1.R * w1.R - f1.I * w1.I
+                const bi = f1.R * w1.I + f1.I * w1.R
+                const cr = f2.R * w2.R - f2.I * w2.I
+                const ci = f2.R * w2.I + f2.I * w2.R
+                const dr = f3.R * w3.R - f3.I * w3.I
+                const di = f3.R * w3.I + f3.I * w3.R
+                const er = f4.R * w4.R - f4.I * w4.I
+                const ei = f4.R * w4.I + f4.I * w4.R
+                const sr = br + er
+                const si = bi + ei
+                const tr = cr + dr
+                const ti = ci + di
+                const ur = br - er
+                const ui = bi - ei
+                const vr = cr - dr
+                const vi = ci - di
+                *x = ComplexF64 { R = f0.R + (sr + tr) I = f0.I + (si + ti) }
+                const pr = f0.R + sr * a.R + tr * b.R
+                const pi = f0.I + si * a.R + ti * b.R
+                const qr = ui * a.I + vi * b.I
+                const qi = -(ur * a.I) - vr * b.I
+                *y = ComplexF64 { R = pr - qr I = pi - qi }
+                *v = ComplexF64 { R = pr + qr I = pi + qi }
+                const mr = f0.R + sr * b.R + tr * a.R
+                const mi = f0.I + si * b.R + ti * a.R
+                const nr = -(ui * b.I) + vi * a.I
+                const ni = ur * b.I - vr * a.I
+                *z = ComplexF64 { R = mr + nr I = mi + ni }
+                *u = ComplexF64 { R = mr - nr I = mi - ni }
+                x = x + 1
+                y = y + 1
+                z = z + 1
+                u = u + 1
+                v = v + 1
+                r1 = r1 + stride
+                r2 = r2 + stepB
+                r3 = r3 + stepC
+                r4 = r4 + stepD
+            }
+            block = block + size
+        }
+    }
+}
+
+fn combineRowsF64(
+    lane *ComplexF64,
+    scratch *const ComplexF64,
+    tw *const ComplexF64,
+    stride usize,
+    n usize,
+    m usize,
+    p usize,
+    offset usize
+) void {
+    var row usize = 0
+    const stepRow = m * stride
+    var step = offset * stride
+    // SAFETY: lane, scratch and tw hold all stage outputs, inputs and coefficients.
+    unsafe {
+        const end = scratch + p
+        while row < p {
+            var sum = *scratch
+            var idx usize = 0
+            var q = scratch + 1
+            const wrap = n - step
+            while q != end {
+                idx = if idx < wrap { idx + step } else { idx - wrap }
+                const a = *q
+                const b = *(tw + idx)
+                sum.R += a.R * b.R - a.I * b.I
+                sum.I += a.R * b.I + a.I * b.R
+                q = q + 1
+            }
+            *(lane + row * m) = sum
+            step += stepRow
+            row += 1
+        }
+    }
+}
+
+fn genericBlockF64(
+    block *ComplexF64,
+    scratch *ComplexF64,
+    tw *const ComplexF64,
+    stride usize,
+    n usize,
+    m usize,
+    p usize
+) void {
+    var u usize = 0
+    // SAFETY: block spans p lanes and scratch holds p values.
+    unsafe {
+        while u < m {
+            const lane = block + u
+            var j usize = 0
+            while j < p {
+                *(scratch + j) = *(lane + j * m)
+                j += 1
+            }
+            combineRowsF64(lane, scratch, tw, stride, n, m, p, u)
+            u += 1
+        }
+    }
+}
+
+fn genericF64(
+    out *ComplexF64,
+    tw *const ComplexF64,
+    stride usize,
+    n usize,
+    m usize,
+    p usize
+) void {
+    // SAFETY: the scratch allocation and all p lanes are live through the transform.
+    unsafe {
+        const scratch = allocateF64(p, sizeOf<ComplexF64>())
+        const size = m * p
+        const limit = out + n
+        var block = out
+        while block != limit {
+            genericBlockF64(block, scratch, tw, stride, n, m, p)
+            block = block + size
+        }
+        releaseF64(scratch)
+    }
+}
+
+fn butterflyStageF64(
+    out *ComplexF64,
+    tw *const ComplexF64,
+    stride usize,
+    n usize,
+    m usize,
+    p usize,
+    inverse bool
+) void {
+    if p == 2 {
+        radix2F64(out, tw, stride, m, n)
+        return
+    }
+    if p == 3 {
+        radix3F64(out, tw, stride, m, n)
+        return
+    }
+    if p == 4 {
+        radix4F64(out, tw, stride, m, n, inverse)
+        return
+    }
+    if p == 5 {
+        radix5F64(out, tw, stride, m, n)
+        return
+    }
+    genericF64(out, tw, stride, n, m, p)
+}
+
+extern c fn WorkF64(
+    out *ComplexF64,
+    tw *const ComplexF64,
+    factors *const usize,
+    n usize,
+    inverse bool
+) void as sinty_fft_work_f64 {
+    var at = lastStage(factors)
+    // SAFETY: factors holds the plan's radix pairs and out spans n complex values.
+    unsafe {
+        while true {
+            const p = *(factors + at)
+            const m = *(factors + (at + 1))
+            butterflyStageF64(out, tw, n / (p * m), n, m, p, inverse)
+            if at == 0 return
+            at -= 2
+        }
+    }
+}

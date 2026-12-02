@@ -1,0 +1,77 @@
+package sinty.fft
+
+extern c fn ForwardF64(
+    freq *ComplexF64,
+    time *const ComplexF64,
+    roots *const ComplexF64,
+    n usize
+) void as sinty_fft_forward_f64 {
+    // SAFETY: time holds n transformed values and freq holds n + 1 output bins.
+    unsafe {
+        const dc = *time
+        *freq = ComplexF64 { R = dc.R + dc.I I = 0.0 }
+        *(freq + n) = ComplexF64 { R = dc.R - dc.I I = 0.0 }
+        var x = time + 1
+        var y = time + (n - 1)
+        var left = freq + 1
+        var right = freq + (n - 1)
+        var root = roots
+        const end = x + n / 2
+        while x != end {
+            const a = *x
+            const b = *y
+            const w = *root
+            const sr = a.R + b.R
+            const si = a.I + (-b.I)
+            const dr = a.R - b.R
+            const di = a.I - (-b.I)
+            const r = dr * w.R - di * w.I
+            const i = dr * w.I + di * w.R
+            *left = ComplexF64 { R = (sr + r) * 0.5 I = (si + i) * 0.5 }
+            *right = ComplexF64 { R = (sr - r) * 0.5 I = (i - si) * 0.5 }
+            x = x + 1
+            y = y - 1
+            left = left + 1
+            right = right - 1
+            root = root + 1
+        }
+    }
+}
+
+extern c fn InverseF64(
+    time *ComplexF64,
+    freq *const ComplexF64,
+    roots *const ComplexF64,
+    n usize
+) void as sinty_fft_inverse_f64 {
+    // SAFETY: freq holds n + 1 bins and time holds n writable complex values.
+    unsafe {
+        const a = (*freq).R
+        const b = (*(freq + n)).R
+        *time = ComplexF64 { R = a + b I = a - b }
+        var x = freq + 1
+        var y = freq + (n - 1)
+        var left = time + 1
+        var right = time + (n - 1)
+        var root = roots
+        const end = x + n / 2
+        while x != end {
+            const f = *x
+            const g = *y
+            const w = *root
+            const sr = f.R + g.R
+            const si = f.I + (-g.I)
+            const dr = f.R - g.R
+            const di = f.I - (-g.I)
+            const r = dr * w.R - di * w.I
+            const i = dr * w.I + di * w.R
+            *left = ComplexF64 { R = sr + r I = si + i }
+            *right = ComplexF64 { R = sr - r I = (si - i) * -1.0 }
+            x = x + 1
+            y = y - 1
+            left = left + 1
+            right = right - 1
+            root = root + 1
+        }
+    }
+}
