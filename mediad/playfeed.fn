@@ -1,0 +1,322 @@
+package sinty.media
+
+import std.bytes
+import std.format
+import std.io
+import std.text
+
+extern c fn initGStreamer(argc *i32, argv ***u8) void as gst_init
+extern c fn parsePipeline(desc *const u8, error **void) *void as gst_parse_launch
+extern c fn setElementState(pipe *void, state i32) i32 as gst_element_set_state
+extern c fn elementBus(pipe *void) *void as gst_element_get_bus
+extern c fn waitMessage(bus *void, waitTime u64, mask u32) *void as gst_bus_timed_pop_filtered
+extern c fn isEOS(message *void) bool as sinty_playfeed_is_eos
+extern c fn valueBits(value f64) u64 as sinty_playfeed_value_bits
+extern c fn freeMessage(message *void) void as gst_message_unref
+extern c fn freeObject(object *void) void as gst_object_unref
+extern c fn accessFile(path *const u8, mode i32) i32 as access
+extern c fn openFile(path *const u8) i32 as sinty_playfeed_open
+extern c fn seekFile(fd i32, offset i64, whence i32) i64 as lseek
+extern c fn mapFile(fd i32, size usize) *const u8 as sinty_playfeed_map
+extern c fn unmapFile(data *const u8, size usize) i32 as munmap
+extern c fn writeOutput(fd i32, data *const u8, size usize) isize as write
+
+
+struct Feed {
+    FD i32
+    Data *const u8
+    Size usize
+    Frames u32 = 0
+    Fed u64 = 0
+    Seeking bool = false
+    SeekPTS u64 = 0
+    LastPTS u64 = 0
+    Duration i64 = -1
+}
+
+fn printLine(line String) void {
+    if text.ByteLen(line) < 1024 { discard io.WriteStdoutText(line + "\n") }
+}
+
+fn printParts(parts [Fragment]) void {
+    var size usize = 0
+    for part in parts { size += part.Count }
+    if size >= 1024 return
+    // SAFETY: every fragment is borrowed from a literal or the current receive buffer.
+    unsafe {
+        for part in parts {
+            if part.Count != 0 { discard writeOutput(1, part.Data, part.Count) }
+        }
+        discard writeOutput(1, cString("\n"), 1)
+    }
+}
+
+fn nativeText(value String) *u8 {
+    // SAFETY: the allocated buffer has a spare byte for the C string terminator.
+    unsafe {
+        const raw = bytes.FromText(value)
+        const size = text.ByteLen(value)
+        const out = allocateBytes(usize.From(size) + 1)
+        if isNull(out) return out
+        raw.CopyToRaw(out, size) else {
+            deallocate(out)
+            return null<*u8>()
+        }
+        terminateText(out, usize.From(size))
+        return out
+    }
+}
+
+fn makeFile(path String) bool {
+    const desc = nativeText("videotestsrc num-buffers=150 ! " +
+        "video/x-raw,width=320,height=240,framerate=30/1 ! " +
+        "theoraenc ! oggmux name=m ! filesink location=" + path +
+        " audiotestsrc num-buffers=220 ! audioconvert ! vorbisenc ! m.")
+    if isNull(desc) return false
+    // SAFETY: GStreamer consumes the description synchronously and returns retained objects.
+    unsafe {
+        const pipe = parsePipeline(desc, null<**void>())
+        deallocate(desc)
+        if isNull(pipe) return false
+        discard setElementState(pipe, 4)
+        const bus = elementBus(pipe)
+        const message = waitMessage(bus, 18446744073709551615, 3)
+        const ok = !isNull(message) && isEOS(message)
+        if !isNull(message) { freeMessage(message) }
+        discard setElementState(pipe, 1)
+        freeObject(bus)
+        freeObject(pipe)
+        return ok
+    }
+}
+
+fn putLong(&data [u8], start usize, value u64) void {
+    var i usize = 0
+    var word = value
+    while i < 8 {
+        const octet = u8.From(word & 255) else { panic("byte is in range") }
+        data[start + i] = octet
+        word >>= 8
+        i += 1
+    }
+}
+
+fn packetPart(&data [u8]) Fragment {
+    // SAFETY: the slice borrows the packet array through the synchronous send.
+    unsafe { return Fragment { Data = data.pointer Count = usize.From(len(data)) } }
+}
+
+fn sendPlay(fd i32, size usize, isolated bool) void {
+    var head [16]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if isolated { head[0] = 1 }
+    // SAFETY: the array owns the 16-byte request header.
+    unsafe {
+        putLong(&head, 8, u64.From(size))
+        const parts [3]Fragment = [
+            packetPart(&head),
+            cPart(cString("video/x-raw,format=BGRA")),
+            Fragment { Data = cString("") Count = 1 }
+        ]
+        discard sendParts(fd, 9, parts, -1, false)
+    }
+}
+
+fn control(fd i32, op u8, value f64) void {
+    var body [16]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    body[0] = op
+    // SAFETY: the array owns the 16-byte request header.
+    unsafe {
+        putLong(&body, 8, valueBits(value))
+        const parts [1]Fragment = [packetPart(&body)]
+        discard sendParts(fd, 12, parts, -1, false)
+    }
+}
+
+fn sendData(fd i32, offset u64, data *const u8, count usize) void {
+    var word [8]u8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    // SAFETY: the offset and mapped payload remain available during the synchronous send.
+    unsafe {
+        putLong(&word, 0, offset)
+        const parts [2]Fragment = [
+            packetPart(&word),
+            Fragment { Data = data Count = count }
+        ]
+        discard sendParts(fd, 10, parts, -1, false)
+    }
+}
+
+fn feedBytes(&feed Feed, message Message) void {
+    if message.Count < 16 return
+    const offset = longAt(message.Body, 0)
+    if offset >= u64.From(feed.Size) {
+        sendData(feed.FD, offset, feed.Data, 0)
+        return
+    }
+    const start = usize.From(offset)
+    const chunk usize = 65520
+    const requested = usize.From(wordAt(message.Body, 8))
+    const wanted = requested if requested > chunk else chunk
+    const left = feed.Size - start
+    const length = wanted if wanted < left else left
+    var sent usize = 0
+    // SAFETY: the computed range stays within the live file mapping.
+    unsafe {
+        while sent < length {
+            const remaining = length - sent
+            const n = remaining if remaining < chunk else chunk
+            const at = start + sent
+            sendData(feed.FD, u64.From(at), feed.Data + at, n)
+            sent += n
+        }
+    }
+    feed.Fed += u64.From(length)
+}
+
+fn frameReceived(&feed Feed, message Message) void {
+    var frame = Frame { Id = 0 }
+    if !DecodeFrame(message.Body, message.Count, &frame) return
+    feed.Frames += 1
+    feed.LastPTS = frame.PTS
+    var id [8]u8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    // SAFETY: the ID fragment is backed by the local eight-byte array.
+    unsafe {
+        putLong(&id, 0, frame.Id)
+        const parts [1]Fragment = [packetPart(&id)]
+        discard sendParts(feed.FD, 2, parts, -1, false)
+    }
+    if feed.Seeking && frame.PTS >= 2900000000 {
+        feed.Seeking = false
+        feed.SeekPTS = frame.PTS
+    }
+    if feed.Frames != 20 return
+    control(feed.FD, 2, 0)
+    control(feed.FD, 5, 0.5)
+    control(feed.FD, 3, 3.0)
+    control(feed.FD, 1, 0)
+    feed.Seeking = true
+}
+
+fn stateReceived(&feed Feed, message Message) void {
+    if feed.Duration >= 0 || message.Count < 24 return
+    const duration = signedLong(longAt(message.Body, 8))
+    if duration <= 0 return
+    feed.Duration = duration
+    const position = signedLong(longAt(message.Body, 0))
+    printLine("state duration=" + format.I64(duration / 1000000) +
+        "ms position=" + format.I64(position / 1000000) +
+        "ms flags=" + format.U32(wordAt(message.Body, 16)))
+}
+
+fn reportFailure(message Message) void {
+    const empty = Fragment { Data = message.Body Count = 0 }
+    var failure = Failure { Domain = 0 Code = 0 Name = empty Message = empty Debug = empty }
+    discard DecodeFailure(message.Body, message.Count, &failure)
+    // SAFETY: the remaining fragments are static C string literals.
+    unsafe {
+        const parts [7]Fragment = [
+            cPart(cString("failure ")), failure.Name, cPart(cString(": ")), failure.Message,
+            cPart(cString(" (")), failure.Debug, cPart(cString(")"))
+        ]
+        printParts(parts)
+    }
+}
+
+fn runFeed(&feed Feed, isolated bool) i32 {
+    const data = allocateBytes(65536)
+    if isNull(data) return 1
+    sendPlay(feed.FD, feed.Size, isolated)
+    const result = receiveFeed(&feed, data)
+    // SAFETY: runFeed owns this receive buffer.
+    unsafe { deallocate(data) }
+    result
+}
+
+fn receiveFeed(&feed Feed, data *u8) i32 {
+    while true {
+        var message = Message { Body = data }
+        if !Receive(feed.FD, data, 65536, &message) {
+            printLine("connection closed after " + format.U32(feed.Frames) + " frames")
+            return 1
+        }
+        if message.FD >= 0 { discard closeFD(message.FD) }
+        if message.Kind == 4 { control(feed.FD, 1, 0) }
+        if message.Kind == 11 { feedBytes(&feed, message) }
+        if message.Kind == 5 && feed.Frames == 0 {
+            const size = nextZero(message.Body, 0, message.Count)
+            const caps = Fragment { Data = message.Body Count = size }
+            // SAFETY: the prefix is a static C string literal.
+            unsafe { printParts([cPart(cString("caps ")), caps]) }
+        }
+        if message.Kind == 6 { frameReceived(&feed, message) }
+        if message.Kind == 13 { stateReceived(&feed, message) }
+        if message.Kind == 8 {
+            reportFailure(message)
+            return 1
+        }
+        if message.Kind == 7 {
+            printLine("eos frames=" + format.U32(feed.Frames) +
+                " last_pts=" + format.U64(feed.LastPTS / 1000000) +
+                "ms seek_landed=" + format.U64(feed.SeekPTS / 1000000) +
+                "ms fed=" + format.U64(feed.Fed) + "/" + format.Usize(feed.Size) +
+                " duration=" + format.I64(feed.Duration / 1000000) + "ms")
+            if feed.Frames > 20 && feed.SeekPTS >= 2900000000 && feed.Duration > 0 return 0
+            return 1
+        }
+    }
+    1
+}
+
+fn playFile(file i32, isolated bool) i32 {
+    // SAFETY: the file is open and the private mapping lasts until runFeed returns.
+    unsafe {
+        const size = usize.From(seekFile(file, 0, 2)) else { return 1 }
+        const data = mapFile(file, size)
+        if size != 0 && isNull(data) return 1
+        const result = connectFeed(data, size, isolated)
+        if size != 0 { discard unmapFile(data, size) }
+        return result
+    }
+}
+
+fn connectFeed(data *const u8, size usize, isolated bool) i32 {
+    const path = socketPath()
+    if isNull(path) return 1
+    // SAFETY: socketPath returns allocated NUL-terminated memory.
+    unsafe {
+        const n = cLength(path)
+        const fd = connectSocket(path, n)
+        if fd < 0 {
+            const address = Fragment { Data = path Count = n }
+            const parts [2]Fragment = [cPart(cString("mediad not reachable at ")), address]
+            printParts(parts)
+        }
+        deallocate(path)
+        if fd < 0 return 1
+        var feed = Feed { FD = fd Data = data Size = size }
+        const code = runFeed(&feed, isolated)
+        discard closeFD(fd)
+        return code
+    }
+}
+
+fn main(args [String]) i32 {
+    // SAFETY: GStreamer permits null argc/argv and nativeText returns a NUL-terminated path.
+    unsafe {
+        initGStreamer(null<*i32>(), null<***u8>())
+        if len(args) < 1 return 2
+        const path = "" + args[0]
+        const cPath = nativeText(path)
+        if isNull(cPath) return 1
+        if accessFile(cPath, 0) != 0 && !makeFile(path) {
+            deallocate(cPath)
+            printLine("could not make " + path)
+            return 1
+        }
+        const file = openFile(cPath)
+        deallocate(cPath)
+        if file < 0 return 1
+        const result = playFile(file, len(args) > 1 && text.Equal(args[1], "--isolated"))
+        discard closeFD(file)
+        return result
+    }
+}

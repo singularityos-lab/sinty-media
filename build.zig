@@ -241,7 +241,6 @@ pub fn build(b: *std.Build) void {
         .{ .name = "va", .root = "plugins/va.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0", "libva", "libva-drm" } },
         .{ .name = "app", .root = "plugins/app.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-app-1.0" } },
     };
-    const proto_mod = b.createModule(.{ .root_source_file = b.path("mediad/proto.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const plugin_step = b.step("plugins", "build the element plugins");
     media_step.dependOn(plugin_step);
     const only = b.option([]const u8, "plugins", "comma separated plugins to build, all when unset");
@@ -493,11 +492,20 @@ pub fn build(b: *std.Build) void {
         b.step("tagdata", "build the tag table extractor").dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
     {
-        const m = gstModule(b, "tools/playfeed.zig", target, optimize, &.{ "gstreamer-1.0", "gobject-2.0", "glib-2.0" });
-        m.addImport("c", c_mod);
-        m.addImport("mediad", proto_mod);
-        const exe = b.addExecutable(.{ .name = "playfeed", .root_module = m, .use_llvm = true });
-        b.step("playfeed", "build the media service player client").dependOn(&b.addInstallArtifact(exe, .{}).step);
+        const run = b.addSystemCommand(&.{ "make", "-C", "mediad", "playfeed" });
+        run.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
+        nativeTarget(b, run, target);
+        const inputs = [_][]const u8{
+            "mediad/Makefile",                 "mediad/playfeed.fn",                   "mediad/playfeed.c",
+            "tools/foundation-cc.sh",          "mediad/foundation/foundation.package", "mediad/foundation/foundation.lock",
+            "mediad/foundation/src/wire.fn",   "mediad/foundation/src/requests.fn",    "mediad/foundation/src/packets.fn",
+            "mediad/foundation/src/unix.fn",   "mediad/foundation/native/memory.c",    "mediad/foundation/native/unix.c",
+            "mediad/foundation/native/wire.c", "mediad/foundation/native/wire.h",
+        };
+        for (inputs) |file| run.addFileInput(b.path(file));
+        const dir = run.addPrefixedOutputDirectoryArg("BUILD_DIR=", "playfeed");
+        const inst = b.addInstallBinFile(dir.path(b, "bin/playfeed"), "playfeed");
+        b.step("playfeed", "build the media service player client").dependOn(&inst.step);
     }
     {
         const m = gstModule(b, "tools/gen.zig", target, optimize, &.{ "gstreamer-1.0", "gobject-2.0", "glib-2.0" });
