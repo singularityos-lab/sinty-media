@@ -1,0 +1,84 @@
+package sinty.controller
+
+struct ProxyTarget {
+    Object *void
+    Binding *void
+}
+
+extern c fn readWeakObject(reference *void) *void as g_weak_ref_get
+extern c fn getTargetBinding(object *void, name *const u8) *void as gst_object_get_control_binding
+extern c fn unrefBindingObject(object *void) void as gst_object_unref
+extern c fn syncProxy(binding *void, object *void, time u64, previous u64) i32
+    as gst_control_binding_sync_values
+extern c fn readProxy(binding *void, time u64) *void as gst_control_binding_get_value
+extern c fn readProxyArray(binding *void, time u64, interval u64, count u32, output *void) i32
+    as gst_control_binding_get_value_array
+extern c fn readProxyValues(binding *void, time u64, interval u64, count u32, output *void) i32
+    as gst_control_binding_get_g_value_array
+
+fn targetProxy(reference *void, name *const u8) ProxyTarget {
+    // SAFETY: the weak reference returns an owned object and binding refs are independent.
+    unsafe {
+        const object = readWeakObject(reference)
+        var binding = null<*void>()
+        if !isNull(object) { binding = getTargetBinding(object, name) }
+        return ProxyTarget { Object = object Binding = binding }
+    }
+}
+
+fn releaseProxy(target ProxyTarget) void {
+    // SAFETY: each non-null reference is owned by this invocation.
+    unsafe {
+        if !isNull(target.Binding) { unrefBindingObject(target.Binding) }
+        if !isNull(target.Object) { unrefBindingObject(target.Object) }
+    }
+}
+
+extern c fn SyncProxyBinding(reference *void, name *const u8, time u64, previous u64)
+    i32 as sinty_controller_proxy_sync {
+    const target = targetProxy(reference, name)
+    // SAFETY: the acquired references stay live until the sync call returns.
+    unsafe {
+        const result = if isNull(target.Binding) { 1 }
+            else { syncProxy(target.Binding, target.Object, time, previous) }
+        releaseProxy(target)
+        return result
+    }
+}
+
+extern c fn GetProxyBinding(reference *void, name *const u8, time u64)
+    *void as sinty_controller_proxy_value {
+    const target = targetProxy(reference, name)
+    // SAFETY: the acquired references stay live until the get call returns.
+    unsafe {
+        const result = if isNull(target.Binding) { null<*void>() }
+            else { readProxy(target.Binding, time) }
+        releaseProxy(target)
+        return result
+    }
+}
+
+extern c fn GetProxyBindingArray(
+    reference *void,
+    name *const u8,
+    time u64,
+    interval u64,
+    count u32,
+    output *void,
+    boxed i32
+) i32 as sinty_controller_proxy_array {
+    const target = targetProxy(reference, name)
+    // SAFETY: the target reference stays live and output holds count destination values.
+    unsafe {
+        var result i32 = 0
+        if !isNull(target.Binding) {
+            result = if boxed != 0 {
+                readProxyValues(target.Binding, time, interval, count, output)
+            } else {
+                readProxyArray(target.Binding, time, interval, count, output)
+            }
+        }
+        releaseProxy(target)
+        return result
+    }
+}

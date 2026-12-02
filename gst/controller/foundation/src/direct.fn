@@ -1,0 +1,131 @@
+package sinty.controller
+
+struct DirectBinding {
+    Self *void
+    Source *void
+    Property *const u8
+    Type usize
+    Current *void
+    Last *f64
+    Size usize
+    Box extern c fn(*void, f64, *void) void
+    Write extern c fn(*void, f64, *u8) void
+}
+
+struct Sample {
+    Value f64 = 0.0
+}
+
+extern c fn controlSample(source *void, time u64, &sample Sample) i32
+    as gst_control_source_get_value
+extern c fn controlArray(source *void, time u64, interval u64, count u32, values *f64) i32
+    as gst_control_source_get_value_array
+extern c fn initializeValue(value *void, typ usize) *void as g_value_init
+extern c fn allocateValue() *void as sinty_controller_allocate_value
+extern c fn indexValue(values *void, i usize) *void as sinty_controller_index_value
+extern c fn setBindingProperty(object *void, name *const u8, value *void) void
+    as g_object_set_property
+
+extern c fn SyncDirectBinding(binding *const DirectBinding, object *void, time u64, old u64)
+    i32 as sinty_controller_direct_sync {
+    // SAFETY: the owner keeps the binding, callback, and current value live.
+    unsafe {
+        var sample = Sample {}
+        const state = *binding
+        const result = controlSample(state.Source, time, &sample)
+        const previous = state.Last
+        if result != 0 && (time < old || sample.Value != *previous) {
+            const box = state.Box
+            box(state.Self, sample.Value, state.Current)
+            setBindingProperty(object, state.Property, state.Current)
+            const latest = sample.Value
+            *previous = latest
+        }
+        return result
+    }
+}
+
+extern c fn GetDirectBinding(binding *const DirectBinding, time u64)
+    *void as sinty_controller_direct_value {
+    // SAFETY: the newly allocated value is initialized and transferred to the caller.
+    unsafe {
+        var sample = Sample {}
+        const state = *binding
+        if controlSample(state.Source, time, &sample) == 0 return null<*void>()
+        const output = allocateValue()
+        discard initializeValue(output, state.Type)
+        const box = state.Box
+        box(state.Self, sample.Value, output)
+        return output
+    }
+}
+
+fn writeDirectSamples(binding *const DirectBinding, input *f64, n usize, dest *u8) void {
+    // SAFETY: the output is a byte array with the width of the selected type.
+    unsafe {
+        const state = *binding
+        const write = state.Write
+        var output = dest
+        var i usize = 0
+        while i < n {
+            const sample = *(input + i)
+            if sample == sample { write(state.Self, sample, output) }
+            output = output + state.Size
+            i += 1
+        }
+    }
+}
+
+fn boxDirectSamples(binding *const DirectBinding, input *f64, n usize, values *void) void {
+    // SAFETY: the output points to n writable GValue elements.
+    unsafe {
+        const state = *binding
+        var i usize = 0
+        while i < n {
+            const sample = *(input + i)
+            if sample == sample {
+                const value = indexValue(values, i)
+                discard initializeValue(value, state.Type)
+                const box = state.Box
+                box(state.Self, sample, value)
+            }
+            i += 1
+        }
+    }
+}
+
+extern c fn GetDirectArray(
+    binding *const DirectBinding,
+    time u64,
+    interval u64,
+    count u32,
+    dest *u8
+) i32 as sinty_controller_direct_array {
+    // SAFETY: temporary samples are freed regardless of the native status.
+    unsafe {
+        const n = usize.From(count)
+        const samples = allocateDoubles(n, 8)
+        const result = controlArray((*binding).Source, time, interval, count, samples)
+        if result != 0 { writeDirectSamples(binding, samples, n, dest) }
+        freeDoubles(samples)
+        return result
+    }
+}
+
+extern c fn GetDirectValues(
+    binding *const DirectBinding,
+    time u64,
+    interval u64,
+    count u32,
+    dest *void
+) i32 as sinty_controller_direct_values {
+    // SAFETY: temporary samples are freed regardless of the native status.
+    unsafe {
+        const n = usize.From(count)
+        const samples = allocateDoubles(n, 8)
+        const result = controlArray((*binding).Source, time, interval, count, samples)
+        if result != 0 { boxDirectSamples(binding, samples, n, dest) }
+        freeDoubles(samples)
+        return result
+    }
+}

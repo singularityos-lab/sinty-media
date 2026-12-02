@@ -1,0 +1,111 @@
+package sinty.controller
+
+extern c fn truncateBindingSigned(value f64) i64 as sinty_controller_truncate_binding_signed
+extern c fn narrowBindingFloat(value f64) f32 as sinty_controller_narrow_binding_float
+extern c fn bindingSignedBits(value i64) u64 as sinty_controller_binding_signed_bits
+extern c fn bindingRound() extern c fn(f64) f64 as sinty_controller_binding_round
+
+fn boundUnit(value f64) f64 {
+    if value <= 0.0 return 0.0
+    if value < 1.0 return value
+    1.0
+}
+
+fn bindingI64(value f64) i64 {
+    if !(value > -9223372036854775808.5 && value < 9223372036854775808.0) {
+        const lower i64 = -9223372036854775807
+        return lower - 1
+    }
+    // SAFETY: the truncated value fits in the native signed integer.
+    unsafe { return truncateBindingSigned(value) }
+}
+
+fn bindingI32(value f64) i32 {
+    if !(value > -2147483649.0 && value < 2147483648.0) return -2147483648
+    // SAFETY: the truncated value fits in the native signed integer.
+    unsafe {
+        const narrowed = i32.From(truncateBindingSigned(value)) else { panic("invalid value") }
+        return narrowed
+    }
+}
+
+enum BindingKind {
+    Number(i32)
+}
+
+fn integerBits(kind i32, value f64) u64 {
+    // SAFETY: the native cast exposes the two's-complement bit pattern.
+    unsafe {
+        return match BindingKind.Number(kind) {
+            Number(0): bindingSignedBits(i64.From(bindingI32(value))) & 4294967295
+            Number(1): bindingSignedBits(bindingI64(value)) & 4294967295
+            Number(2): bindingSignedBits(bindingI64(value))
+            _: {
+                if value < 9223372036854775808.0 {
+                    return bindingSignedBits(bindingI64(value))
+                }
+                bindingSignedBits(bindingI64(value - 9223372036854775808.0)) ^
+                    9223372036854775808
+            }
+        }
+    }
+}
+
+extern c fn BindingInteger(
+    kind i32,
+    absolute i32,
+    sample f64,
+    lower f64,
+    upper f64
+) u64 as sinty_controller_binding_integer {
+    // SAFETY: this is the platform libm rint with the current rounding mode.
+    unsafe {
+        const round = bindingRound()
+        if absolute != 0 return integerBits(kind, round(sample))
+        const s = boundUnit(sample)
+        const lo = integerBits(kind, round(lower * (1.0 - s)))
+        const hi = integerBits(kind, round(upper * s))
+        return wrapSum(lo, hi)
+    }
+}
+
+extern c fn BindingFloat(
+    absolute i32,
+    sample f64,
+    lower f64,
+    upper f64
+) f32 as sinty_controller_binding_float {
+    // SAFETY: native f64 to f32 conversion uses the platform rounding mode.
+    unsafe {
+        if absolute != 0 return narrowBindingFloat(sample)
+        const s = boundUnit(sample)
+        const lo = narrowBindingFloat(lower * (1.0 - s))
+        const hi = narrowBindingFloat(upper * s)
+        return lo + hi
+    }
+}
+
+extern c fn BindingDouble(sample f64, lower f64, upper f64) f64
+    as sinty_controller_binding_double {
+    const s = boundUnit(sample)
+    lower * (1.0 - s) + upper * s
+}
+
+extern c fn BindingBoolean(sample f64) i32 as sinty_controller_binding_boolean {
+    bindingI32(boundUnit(sample) + 0.5)
+}
+
+extern c fn BindingEnumIndex(sample f64, count u32) i32 as sinty_controller_binding_enum_index {
+    bindingI32(boundUnit(sample) * f64.From(count - 1))
+}
+
+fn channelByte(sample f64) u32 {
+    const scaled = bindingI32(boundUnit(sample) * 255.0)
+    const result = u32.From(scaled) else { panic("invalid channel") }
+    result
+}
+
+fn packColor(alpha f64, red f64, green f64, blue f64) u32 {
+    (channelByte(alpha) << 24) | (channelByte(red) << 16) |
+        (channelByte(green) << 8) | channelByte(blue)
+}

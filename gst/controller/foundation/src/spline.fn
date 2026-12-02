@@ -3,8 +3,8 @@ package sinty.controller
 extern c fn sequenceBegin(sequence *void) *void as g_sequence_get_begin_iter
 extern c fn sequenceNext(iterator *void) *void as g_sequence_iter_next
 extern c fn sequencePoint(iterator *void) *ControlPoint as g_sequence_get
-extern c fn allocateSpline(count usize, width usize) *f64 as g_malloc0_n
-extern c fn freeSpline(buffer *f64) void as g_free
+extern c fn allocateDoubles(count usize, width usize) *f64 as g_malloc0_n
+extern c fn freeDoubles(buffer *f64) void as g_free
 
 struct CubicSpline {
     Below *f64
@@ -96,7 +96,7 @@ extern c fn CacheCubic(sequence *void, count usize) void as sinty_controller_cac
     if count < 3 return
     // SAFETY: one allocation is split into six disjoint count-element workspaces.
     unsafe {
-        const work = allocateSpline(count * 6, 8)
+        const work = allocateDoubles(count * 6, 8)
         const spline = CubicSpline {
             Below = work
             Diagonal = work + count
@@ -108,7 +108,7 @@ extern c fn CacheCubic(sequence *void, count usize) void as sinty_controller_cac
         prepareCubic(sequence, count, spline)
         solveCubic(count, spline)
         storeCubic(sequence, count, spline)
-        freeSpline(work)
+        freeDoubles(work)
     }
 }
 
@@ -191,7 +191,7 @@ extern c fn CacheMonotonic(
     if count < 3 return
     // SAFETY: one allocation is split into three disjoint count-element workspaces.
     unsafe {
-        const work = allocateSpline(count * 3, 8)
+        const work = allocateDoubles(count * 3, 8)
         const spline = MonotonicSpline {
             Span = work
             Gradient = work + count
@@ -200,6 +200,6 @@ extern c fn CacheMonotonic(
         prepareMonotonic(sequence, count, spline)
         solveMonotonic(count, spline)
         storeMonotonic(sequence, count, spline)
-        freeSpline(work)
+        freeDoubles(work)
     }
 }

@@ -2,7 +2,6 @@ const std = @import("std");
 const c = @import("../c.zig").c;
 const gtype = @import("../gtype.zig");
 const check = @import("check.zig");
-const libm = @import("../libm.zig");
 
 comptime {
     @import("../abi.zig").check(@This());
@@ -34,33 +33,27 @@ fn bind(p: anytype) *Binding {
     return @ptrCast(@alignCast(p));
 }
 
-fn clamp01(s: f64) f64 {
-    return std.math.clamp(s, 0.0, 1.0);
-}
+extern fn sinty_controller_binding_integer(c.gint, c.gint, f64, f64, f64) u64;
+extern fn sinty_controller_binding_float(c.gint, f64, f64, f64) f32;
+extern fn sinty_controller_binding_double(f64, f64, f64) f64;
+extern fn sinty_controller_binding_boolean(f64) c.gboolean;
+extern fn sinty_controller_binding_enum_index(f64, c.guint) c.gint;
 
 fn Conv(comptime T: type, comptime Spec: type, comptime set: anytype) type {
     return struct {
-        fn cast(x: f64) T {
-            const info = @typeInfo(T);
-            if (info == .float) return @floatCast(x);
-            if (info.int.bits == 32) {
-                if (info.int.signedness == .signed) return @bitCast(check.toI32(x));
-                return @bitCast(@as(u32, @truncate(@as(u64, @bitCast(check.toI64(x))))));
-            }
-            if (info.int.signedness == .signed) return @bitCast(check.toI64(x));
-            return @bitCast(check.toU64(x));
+        fn convert(sample: f64, lower: f64, upper: f64, comptime absolute: bool) T {
+            if (T == f64) return if (absolute) sample else sinty_controller_binding_double(sample, lower, upper);
+            if (T == f32) return sinty_controller_binding_float(@intFromBool(absolute), sample, lower, upper);
+            const info = @typeInfo(T).int;
+            const kind: c.gint = (if (info.bits == 32) @as(c.gint, 0) else 2) +
+                @as(c.gint, @intFromBool(info.signedness == .unsigned));
+            const bits = sinty_controller_binding_integer(kind, @intFromBool(absolute), sample, lower, upper);
+            return @bitCast(@as(std.meta.Int(.unsigned, info.bits), @truncate(bits)));
         }
 
-        fn round(x: f64) f64 {
-            return if (T == f32 or T == f64) x else libm.rint(x);
-        }
-
-        fn scaled(self: *Direct, s0: f64) T {
+        fn scaled(self: *Direct, sample: f64) T {
             const ps: *Spec = @ptrCast(@alignCast(bind(self).pspec));
-            const s = clamp01(s0);
-            const lo = cast(round(toF(ps.minimum) * (1 - s)));
-            const hi = cast(round(toF(ps.maximum) * s));
-            return if (T == f32 or T == f64) lo + hi else lo +% hi;
+            return convert(sample, toF(ps.minimum), toF(ps.maximum), false);
         }
 
         fn gvalue(self: [*c]Direct, s: f64, d: [*c]c.GValue) callconv(.c) void {
@@ -73,12 +66,12 @@ fn Conv(comptime T: type, comptime Spec: type, comptime set: anytype) type {
         }
 
         fn absGvalue(_: [*c]Direct, s: f64, d: [*c]c.GValue) callconv(.c) void {
-            set(d, cast(round(s)));
+            set(d, convert(s, 0, 0, true));
         }
 
         fn absValue(_: [*c]Direct, s: f64, d: c.gpointer) callconv(.c) void {
             const p: *align(1) T = @ptrCast(d);
-            p.* = cast(round(s));
+            p.* = convert(s, 0, 0, true);
         }
     };
 }
@@ -91,18 +84,18 @@ fn toF(x: anytype) f64 {
 }
 
 fn boolG(_: [*c]Direct, s: f64, d: [*c]c.GValue) callconv(.c) void {
-    c.g_value_set_boolean(d, check.toI32(clamp01(s) + 0.5));
+    c.g_value_set_boolean(d, sinty_controller_binding_boolean(s));
 }
 
 fn boolV(_: [*c]Direct, s: f64, d: c.gpointer) callconv(.c) void {
     const p: *align(1) c.gboolean = @ptrCast(d);
-    p.* = check.toI32(clamp01(s) + 0.5);
+    p.* = sinty_controller_binding_boolean(s);
 }
 
 fn enumIndex(self: [*c]Direct, s: f64) c.gint {
     const ps: *c.GParamSpecEnum = @ptrCast(@alignCast(bind(self).pspec));
     const e = ps.enum_class;
-    const i = check.toI32(clamp01(s) * toF(e.*.n_values - 1));
+    const i = sinty_controller_binding_enum_index(s, e.*.n_values);
     return e.*.values[@intCast(i)].value;
 }
 
@@ -199,18 +192,44 @@ fn directFinalize(o: [*c]c.GObject) callconv(.c) void {
     direct_parent.?.finalize.?(o);
 }
 
+const DirectState = extern struct {
+    self: *Direct,
+    source: [*c]Source,
+    property: [*c]const u8,
+    value_type: c.GType,
+    current: *c.GValue,
+    last: *f64,
+    size: usize,
+    box: *const fn ([*c]Direct, f64, [*c]c.GValue) callconv(.c) void,
+    write: *const fn ([*c]Direct, f64, c.gpointer) callconv(.c) void,
+};
+
+extern fn sinty_controller_direct_sync(*const DirectState, [*c]c.GstObject, u64, u64) c.gboolean;
+extern fn sinty_controller_direct_value(*const DirectState, u64) [*c]c.GValue;
+extern fn sinty_controller_direct_array(*const DirectState, u64, u64, c.guint, c.gpointer) c.gboolean;
+extern fn sinty_controller_direct_values(*const DirectState, u64, u64, c.guint, [*c]c.GValue) c.gboolean;
+
+fn directState(self: *Direct) DirectState {
+    const binding = bind(self);
+    return .{
+        .self = self,
+        .source = self.cs,
+        .property = binding.name,
+        .value_type = binding.pspec.*.value_type,
+        .current = &self.cur_value,
+        .last = &self.last_value,
+        .size = @intCast(self.byte_size),
+        .box = self.convert_g_value.?,
+        .write = self.convert_value.?,
+    };
+}
+
 fn directSync(b: [*c]Binding, object: [*c]c.GstObject, ts: c.GstClockTime, last: c.GstClockTime) callconv(.c) c.gboolean {
     const self: *Direct = @ptrCast(@alignCast(b));
     if (!check.that(isDirect(b), "gst_direct_control_binding_sync_values", "GST_IS_DIRECT_CONTROL_BINDING (self)")) return 0;
     if (!check.that(b.*.pspec != null, "gst_direct_control_binding_sync_values", "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
-    var v: f64 = 0;
-    const ret = c.gst_control_source_get_value(self.cs, ts, &v);
-    if (ret != 0 and (ts < last or v != self.last_value)) {
-        self.convert_g_value.?(self, v, &self.cur_value);
-        c.g_object_set_property(@ptrCast(object), b.*.name, &self.cur_value);
-        self.last_value = v;
-    }
-    return ret;
+    const state = directState(self);
+    return sinty_controller_direct_sync(&state, object, ts, last);
 }
 
 fn directValue(b: [*c]Binding, ts: c.GstClockTime) callconv(.c) [*c]c.GValue {
@@ -218,12 +237,8 @@ fn directValue(b: [*c]Binding, ts: c.GstClockTime) callconv(.c) [*c]c.GValue {
     if (!check.that(isDirect(b), "gst_direct_control_binding_get_value", "GST_IS_DIRECT_CONTROL_BINDING (self)")) return null;
     if (!check.that(ts != NONE, "gst_direct_control_binding_get_value", "GST_CLOCK_TIME_IS_VALID (timestamp)")) return null;
     if (!check.that(b.*.pspec != null, "gst_direct_control_binding_get_value", "GST_CONTROL_BINDING_PSPEC (self)")) return null;
-    var v: f64 = 0;
-    if (c.gst_control_source_get_value(self.cs, ts, &v) == 0) return null;
-    const d: [*c]c.GValue = @ptrCast(@alignCast(c.g_malloc0(@sizeOf(c.GValue))));
-    _ = c.g_value_init(d, b.*.pspec.*.value_type);
-    self.convert_g_value.?(self, v, d);
-    return d;
+    const state = directState(self);
+    return sinty_controller_direct_value(&state, ts);
 }
 
 fn directArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, out: c.gpointer) callconv(.c) c.gboolean {
@@ -234,19 +249,8 @@ fn directArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: 
     if (!check.that(interval != NONE, F, "GST_CLOCK_TIME_IS_VALID (interval)")) return 0;
     if (!check.that(out != null, F, "values")) return 0;
     if (!check.that(b.*.pspec != null, F, "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
-    const conv = self.convert_value.?;
-    const size: usize = @intCast(self.byte_size);
-    const src: [*]f64 = @ptrCast(@alignCast(c.g_malloc0_n(n, @sizeOf(f64))));
-    defer c.g_free(src);
-    const res = c.gst_control_source_get_value_array(self.cs, ts, interval, n, src);
-    if (res != 0) {
-        var p: [*]u8 = @ptrCast(out);
-        for (0..n) |i| {
-            if (!std.math.isNan(src[i])) conv(self, src[i], p);
-            p += size;
-        }
-    }
-    return res;
+    const state = directState(self);
+    return sinty_controller_direct_array(&state, ts, interval, n, out);
 }
 
 fn directGArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.GValue) callconv(.c) c.gboolean {
@@ -257,20 +261,8 @@ fn directGArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n:
     if (!check.that(interval != NONE, F, "GST_CLOCK_TIME_IS_VALID (interval)")) return 0;
     if (!check.that(values != null, F, "values")) return 0;
     if (!check.that(b.*.pspec != null, F, "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
-    const conv = self.convert_g_value.?;
-    const ty = b.*.pspec.*.value_type;
-    const src: [*]f64 = @ptrCast(@alignCast(c.g_malloc0_n(n, @sizeOf(f64))));
-    defer c.g_free(src);
-    const res = c.gst_control_source_get_value_array(self.cs, ts, interval, n, src);
-    if (res != 0) {
-        for (0..n) |i| {
-            if (!std.math.isNan(src[i])) {
-                _ = c.g_value_init(&values[i], ty);
-                conv(self, src[i], &values[i]);
-            }
-        }
-    }
-    return res;
+    const state = directState(self);
+    return sinty_controller_direct_values(&state, ts, interval, n, values);
 }
 
 fn directInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
@@ -315,14 +307,6 @@ pub export fn gst_direct_control_binding_new(object: [*c]c.GstObject, name: [*c]
 
 pub export fn gst_direct_control_binding_new_absolute(object: [*c]c.GstObject, name: [*c]const u8, cs: [*c]Source) [*c]Binding {
     return @ptrCast(@alignCast(c.g_object_new(gst_direct_control_binding_get_type(), "object", object, "name", name, "control-source", cs, "absolute", @as(c.gboolean, 1), @as(?*anyopaque, null))));
-}
-
-fn channel(x: f64) u32 {
-    return @intFromFloat(@trunc(clamp01(x) * 255));
-}
-
-fn pack(a: f64, r: f64, g: f64, b: f64) u32 {
-    return (channel(a) << 24) | (channel(r) << 16) | (channel(g) << 8) | channel(b);
 }
 
 fn argbConstructor(t: c.GType, n: c.guint, params: [*c]c.GObjectConstructParam) callconv(.c) [*c]c.GObject {
@@ -373,31 +357,38 @@ fn argbFinalize(o: [*c]c.GObject) callconv(.c) void {
     argb_parent.?.finalize.?(o);
 }
 
-fn argbValues(self: *Argb, ts: u64, out: *[4]f64) c.gboolean {
-    out.* = .{ 1.0, 0.0, 0.0, 0.0 };
-    var ret: c.gboolean = 1;
-    for (0..4) |i| {
-        const cs = argbSlot(self, @intCast(i + 1)).?.*;
-        if (cs != null) ret &= c.gst_control_source_get_value(cs, ts, &out[i]);
-    }
-    return ret;
+const ArgbState = extern struct {
+    alpha: [*c]Source,
+    red: [*c]Source,
+    green: [*c]Source,
+    blue: [*c]Source,
+    property: [*c]const u8,
+    current: *c.GValue,
+    last: *u32,
+};
+
+extern fn sinty_controller_argb_sync(*const ArgbState, [*c]c.GstObject, u64, u64) c.gboolean;
+extern fn sinty_controller_argb_value(*const ArgbState, u64) [*c]c.GValue;
+extern fn sinty_controller_argb_array(*const ArgbState, u64, u64, c.guint, c.gpointer, c.gint) c.gboolean;
+
+fn argbState(self: *Argb) ArgbState {
+    return .{
+        .alpha = self.cs_a,
+        .red = self.cs_r,
+        .green = self.cs_g,
+        .blue = self.cs_b,
+        .property = bind(self).name,
+        .current = &self.cur_value,
+        .last = &self.last_value,
+    };
 }
 
 fn argbSync(b: [*c]Binding, object: [*c]c.GstObject, ts: c.GstClockTime, last: c.GstClockTime) callconv(.c) c.gboolean {
     const self: *Argb = @ptrCast(@alignCast(b));
     if (!check.that(isArgb(b), "gst_argb_control_binding_sync_values", "GST_IS_ARGB_CONTROL_BINDING (self)")) return 0;
     if (!check.that(b.*.pspec != null, "gst_argb_control_binding_sync_values", "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
-    var v: [4]f64 = undefined;
-    const ret = argbValues(self, ts, &v);
-    if (ret != 0) {
-        const val = pack(v[0], v[1], v[2], v[3]);
-        if (ts < last or val != self.last_value) {
-            c.g_value_set_uint(&self.cur_value, val);
-            c.g_object_set_property(@ptrCast(object), b.*.name, &self.cur_value);
-            self.last_value = val;
-        }
-    }
-    return ret;
+    const state = argbState(self);
+    return sinty_controller_argb_sync(&state, object, ts, last);
 }
 
 fn argbValue(b: [*c]Binding, ts: c.GstClockTime) callconv(.c) [*c]c.GValue {
@@ -405,35 +396,8 @@ fn argbValue(b: [*c]Binding, ts: c.GstClockTime) callconv(.c) [*c]c.GValue {
     if (!check.that(isArgb(b), "gst_argb_control_binding_get_value", "GST_IS_ARGB_CONTROL_BINDING (self)")) return null;
     if (!check.that(ts != NONE, "gst_argb_control_binding_get_value", "GST_CLOCK_TIME_IS_VALID (timestamp)")) return null;
     if (!check.that(b.*.pspec != null, "gst_argb_control_binding_get_value", "GST_CONTROL_BINDING_PSPEC (self)")) return null;
-    var v: [4]f64 = undefined;
-    if (argbValues(self, ts, &v) == 0) return null;
-    const d: [*c]c.GValue = @ptrCast(@alignCast(c.g_malloc0(@sizeOf(c.GValue))));
-    _ = c.g_value_init(d, c.G_TYPE_UINT);
-    c.g_value_set_uint(d, pack(v[0], v[1], v[2], v[3]));
-    return d;
-}
-
-fn argbFill(self: *Argb, ts: u64, interval: u64, n: c.guint, bufs: *[4]?[*]f64) c.gboolean {
-    var ret: c.gboolean = 1;
-    for (0..4) |i| {
-        bufs[i] = null;
-        const cs = argbSlot(self, @intCast(i + 1)).?.*;
-        if (cs != null) {
-            bufs[i] = @ptrCast(@alignCast(c.g_malloc0_n(n, @sizeOf(f64))));
-            ret &= c.gst_control_source_get_value_array(cs, ts, interval, n, bufs[i].?);
-        }
-    }
-    return ret;
-}
-
-fn argbAt(bufs: *[4]?[*]f64, i: usize) u32 {
-    var v = [4]f64{ 1.0, 0.0, 0.0, 0.0 };
-    for (0..4) |k| {
-        if (bufs[k]) |p| {
-            if (!std.math.isNan(p[i])) v[k] = p[i];
-        }
-    }
-    return pack(v[0], v[1], v[2], v[3]);
+    const state = argbState(self);
+    return sinty_controller_argb_value(&state, ts);
 }
 
 fn argbArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, out: c.gpointer) callconv(.c) c.gboolean {
@@ -444,14 +408,8 @@ fn argbArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c.
     if (!check.that(interval != NONE, F, "GST_CLOCK_TIME_IS_VALID (interval)")) return 0;
     if (!check.that(out != null, F, "values")) return 0;
     if (!check.that(b.*.pspec != null, F, "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
-    var bufs: [4]?[*]f64 = undefined;
-    const ret = argbFill(self, ts, interval, n, &bufs);
-    defer for (bufs) |p| c.g_free(p);
-    if (ret != 0) {
-        const vals: [*]align(1) u32 = @ptrCast(out);
-        for (0..n) |i| vals[i] = argbAt(&bufs, i);
-    }
-    return ret;
+    const state = argbState(self);
+    return sinty_controller_argb_array(&state, ts, interval, n, out, 0);
 }
 
 fn argbGArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.GValue) callconv(.c) c.gboolean {
@@ -462,16 +420,8 @@ fn argbGArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c
     if (!check.that(interval != NONE, F, "GST_CLOCK_TIME_IS_VALID (interval)")) return 0;
     if (!check.that(values != null, F, "values")) return 0;
     if (!check.that(b.*.pspec != null, F, "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
-    var bufs: [4]?[*]f64 = undefined;
-    const ret = argbFill(self, ts, interval, n, &bufs);
-    defer for (bufs) |p| c.g_free(p);
-    if (ret != 0) {
-        for (0..n) |i| {
-            _ = c.g_value_init(&values[i], c.G_TYPE_UINT);
-            c.g_value_set_uint(&values[i], argbAt(&bufs, i));
-        }
-    }
-    return ret;
+    const state = argbState(self);
+    return sinty_controller_argb_array(&state, ts, interval, n, @ptrCast(values), 1);
 }
 
 fn argbInit(_: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {}
@@ -515,43 +465,28 @@ pub export fn gst_argb_control_binding_new(object: [*c]c.GstObject, name: [*c]co
     return @ptrCast(@alignCast(c.g_object_new(gst_argb_control_binding_get_type(), "object", object, "name", name, "control-source-a", a, "control-source-r", r, "control-source-g", g, "control-source-b", b, @as(?*anyopaque, null))));
 }
 
-fn target(self: *Proxy) ?struct { o: *c.GstObject, b: [*c]Binding } {
-    const o: *c.GstObject = @ptrCast(@alignCast(c.g_weak_ref_get(&self.ref_object) orelse return null));
-    const b = c.gst_object_get_control_binding(o, self.property_name);
-    if (b == null) {
-        c.gst_object_unref(o);
-        return null;
-    }
-    return .{ .o = o, .b = b };
-}
-
-fn release(t: anytype) void {
-    c.gst_object_unref(t.b);
-    c.gst_object_unref(t.o);
-}
+extern fn sinty_controller_proxy_sync(*c.GWeakRef, [*c]const u8, u64, u64) c.gboolean;
+extern fn sinty_controller_proxy_value(*c.GWeakRef, [*c]const u8, u64) [*c]c.GValue;
+extern fn sinty_controller_proxy_array(*c.GWeakRef, [*c]const u8, u64, u64, c.guint, c.gpointer, c.gint) c.gboolean;
 
 fn proxySync(b: [*c]Binding, _: [*c]c.GstObject, ts: c.GstClockTime, last: c.GstClockTime) callconv(.c) c.gboolean {
-    const t = target(@ptrCast(@alignCast(b))) orelse return 1;
-    defer release(t);
-    return c.gst_control_binding_sync_values(t.b, t.o, ts, last);
+    const self: *Proxy = @ptrCast(@alignCast(b));
+    return sinty_controller_proxy_sync(&self.ref_object, self.property_name, ts, last);
 }
 
 fn proxyValue(b: [*c]Binding, ts: c.GstClockTime) callconv(.c) [*c]c.GValue {
-    const t = target(@ptrCast(@alignCast(b))) orelse return null;
-    defer release(t);
-    return c.gst_control_binding_get_value(t.b, ts);
+    const self: *Proxy = @ptrCast(@alignCast(b));
+    return sinty_controller_proxy_value(&self.ref_object, self.property_name, ts);
 }
 
 fn proxyArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: c.gpointer) callconv(.c) c.gboolean {
-    const t = target(@ptrCast(@alignCast(b))) orelse return 0;
-    defer release(t);
-    return c.gst_control_binding_get_value_array(t.b, ts, interval, n, values);
+    const self: *Proxy = @ptrCast(@alignCast(b));
+    return sinty_controller_proxy_array(&self.ref_object, self.property_name, ts, interval, n, values, 0);
 }
 
 fn proxyGArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.GValue) callconv(.c) c.gboolean {
-    const t = target(@ptrCast(@alignCast(b))) orelse return 0;
-    defer release(t);
-    return c.gst_control_binding_get_g_value_array(t.b, ts, interval, n, values);
+    const self: *Proxy = @ptrCast(@alignCast(b));
+    return sinty_controller_proxy_array(&self.ref_object, self.property_name, ts, interval, n, @ptrCast(values), 1);
 }
 
 fn proxyInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
