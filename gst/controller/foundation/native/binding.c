@@ -1,5 +1,7 @@
 #include <dlfcn.h>
 #include <gst/gst.h>
+#include <gst/controller/gstargbcontrolbinding.h>
+#include <gst/controller/gstdirectcontrolbinding.h>
 #include <gst/controller/gstproxycontrolbinding.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -109,4 +111,63 @@ char **sinty_controller_proxy_property(GstProxyControlBinding *binding)
 GType sinty_controller_value_type(const GValue *value)
 {
 	return G_VALUE_TYPE(value);
+}
+
+typedef struct {
+	guint class_size;
+	guint instance_size;
+} ObjectTypeLayout;
+
+const ObjectTypeLayout *sinty_controller_binding_layout(guint index)
+{
+	static const ObjectTypeLayout layouts[] = {
+		{ sizeof(GstDirectControlBindingClass), sizeof(GstDirectControlBinding) },
+		{ sizeof(GstARGBControlBindingClass), sizeof(GstARGBControlBinding) },
+		{ sizeof(GstProxyControlBindingClass), sizeof(GstProxyControlBinding) },
+	};
+	return &layouts[index];
+}
+
+GstDebugCategory *sinty_controller_debug_category(const char *name, guint color,
+						 const char *description)
+{
+	return _gst_debug_category_new(name, color, description);
+}
+
+GType sinty_controller_define_direct_type(void);
+GType sinty_controller_define_argb_type(void);
+GType sinty_controller_define_proxy_type(void);
+
+static __attribute__((noinline, cold)) GType
+define_binding_type(gsize *slot, GType (*define_type)(void))
+{
+	if (g_once_init_enter(slot))
+		g_once_init_leave(slot, define_type());
+	return g_atomic_pointer_get(slot);
+}
+
+static inline GType get_binding_type(gsize *slot, GType (*define_type)(void))
+{
+	const GType ready = g_atomic_pointer_get(slot);
+	if (ready)
+		return ready;
+	return define_binding_type(slot, define_type);
+}
+
+GType gst_direct_control_binding_get_type(void)
+{
+	static gsize type;
+	return get_binding_type(&type, sinty_controller_define_direct_type);
+}
+
+GType gst_argb_control_binding_get_type(void)
+{
+	static gsize type;
+	return get_binding_type(&type, sinty_controller_define_argb_type);
+}
+
+GType gst_proxy_control_binding_get_type(void)
+{
+	static gsize type;
+	return get_binding_type(&type, sinty_controller_define_proxy_type);
 }

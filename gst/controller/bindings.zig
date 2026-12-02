@@ -14,12 +14,12 @@ const Proxy = c.GstProxyControlBinding;
 const Source = c.GstControlSource;
 const NONE: u64 = std.math.maxInt(u64);
 
-var direct_once: gtype.Once = .{};
-var argb_once: gtype.Once = .{};
-var proxy_once: gtype.Once = .{};
 var direct_parent: ?*c.GObjectClass = null;
 var argb_parent: ?*c.GObjectClass = null;
 var proxy_parent: ?*c.GObjectClass = null;
+
+extern fn gst_direct_control_binding_get_type() c.GType;
+extern fn gst_argb_control_binding_get_type() c.GType;
 
 fn isDirect(p: anytype) bool {
     return gtype.instanceOf(p, gst_direct_control_binding_get_type());
@@ -291,7 +291,7 @@ fn directGArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n:
     return sinty_controller_direct_values(&state, ts, interval, n, values);
 }
 
-fn directInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_direct_instance_init(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     const self: *Direct = @ptrCast(@alignCast(inst));
     self.last_value = std.math.floatMax(f64);
 }
@@ -299,7 +299,7 @@ fn directInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
 extern fn sinty_controller_install_direct_properties(*c.GObjectClass, c.GType) void;
 extern fn sinty_controller_install_argb_properties(*c.GObjectClass, c.GType) void;
 
-fn directClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_direct_class_init(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     direct_parent = @ptrCast(@alignCast(c.g_type_class_peek_parent(k)));
     const gc: *c.GObjectClass = @ptrCast(@alignCast(k));
     gc.constructor = directConstructor;
@@ -315,15 +315,6 @@ fn directClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     sinty_controller_install_direct_properties(gc, c.gst_control_source_get_type());
 }
 
-pub export fn gst_direct_control_binding_get_type() c.GType {
-    return direct_once.get(struct {
-        fn f() c.GType {
-            const t = gtype.object(c.gst_control_binding_get_type, "GstDirectControlBinding", c.GstDirectControlBindingClass, Direct, directClassInit, directInit, 0);
-            _ = c._gst_debug_category_new("gstdirectcontrolbinding", 0, "dynamic parameter control source attachment");
-            return t;
-        }
-    }.f);
-}
 
 fn argbConstructor(t: c.GType, n: c.guint, params: [*c]c.GObjectConstructParam) callconv(.c) [*c]c.GObject {
     const o = argb_parent.?.constructor.?(t, n, params);
@@ -441,9 +432,9 @@ fn argbGArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: c
     return sinty_controller_argb_array(&state, ts, interval, n, @ptrCast(values), 1);
 }
 
-fn argbInit(_: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {}
+pub export fn sinty_controller_argb_instance_init(_: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {}
 
-fn argbClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_argb_class_init(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     argb_parent = @ptrCast(@alignCast(c.g_type_class_peek_parent(k)));
     const gc: *c.GObjectClass = @ptrCast(@alignCast(k));
     gc.constructor = argbConstructor;
@@ -459,15 +450,6 @@ fn argbClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     sinty_controller_install_argb_properties(gc, c.gst_control_source_get_type());
 }
 
-pub export fn gst_argb_control_binding_get_type() c.GType {
-    return argb_once.get(struct {
-        fn f() c.GType {
-            const t = gtype.object(c.gst_control_binding_get_type, "GstARGBControlBinding", c.GstARGBControlBindingClass, Argb, argbClassInit, argbInit, 0);
-            _ = c._gst_debug_category_new("gstargbcontrolbinding", 0, "dynamic parameter control source attachment");
-            return t;
-        }
-    }.f);
-}
 
 extern fn sinty_controller_proxy_sync(*c.GWeakRef, [*c]const u8, u64, u64) c.gboolean;
 extern fn sinty_controller_proxy_value(*c.GWeakRef, [*c]const u8, u64) [*c]c.GValue;
@@ -496,7 +478,7 @@ fn proxyGArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: 
 extern fn sinty_controller_init_proxy_reference(*c.GWeakRef) void;
 extern fn sinty_controller_finalize_proxy_reference(*c.GWeakRef, [*c]u8) void;
 
-fn proxyInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_proxy_instance_init(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     const self: *Proxy = @ptrCast(@alignCast(inst));
     sinty_controller_init_proxy_reference(&self.ref_object);
 }
@@ -507,7 +489,7 @@ fn proxyFinalize(o: [*c]c.GObject) callconv(.c) void {
     proxy_parent.?.finalize.?(o);
 }
 
-fn proxyClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
+pub export fn sinty_controller_proxy_class_init(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     proxy_parent = @ptrCast(@alignCast(c.g_type_class_peek_parent(k)));
     const bc: *c.GstControlBindingClass = @ptrCast(@alignCast(k));
     bc.sync_values = proxySync;
@@ -516,12 +498,4 @@ fn proxyClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     bc.get_g_value_array = proxyGArray;
     const gc: *c.GObjectClass = @ptrCast(@alignCast(k));
     gc.finalize = proxyFinalize;
-}
-
-pub export fn gst_proxy_control_binding_get_type() c.GType {
-    return proxy_once.get(struct {
-        fn f() c.GType {
-            return gtype.object(c.gst_control_binding_get_type, "GstProxyControlBinding", c.GstProxyControlBindingClass, Proxy, proxyClassInit, proxyInit, 0);
-        }
-    }.f);
 }
