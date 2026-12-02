@@ -120,12 +120,14 @@ fn bindingDispose(go: [*c]c.GObject) callconv(.c) void {
     const b = of(go);
     if (b[0].object != null) c.g_object_remove_weak_pointer(@ptrCast(@alignCast(b[0].object)), @ptrCast(&b[0].object));
     b[0].object = null;
-    c.g_weak_ref_clear(&priv(b).object);
+    c.g_weak_ref_set(&priv(b).object, null);
     binding_parent.?.dispose.?(go);
 }
 
 fn bindingFinalize(go: [*c]c.GObject) callconv(.c) void {
-    c.g_free(of(go)[0].name);
+    const b = of(go);
+    c.g_weak_ref_clear(&priv(b).object);
+    c.g_free(b[0].name);
     binding_parent.?.finalize.?(go);
 }
 
