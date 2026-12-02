@@ -1,0 +1,132 @@
+package sinty.dsd
+
+extern c fn infoFormat(info *void) u32 as sinty_dsd_info_format
+extern c fn infoLayout(info *void) u32 as sinty_dsd_info_layout
+extern c fn infoChannels(info *void) i32 as sinty_dsd_info_channels
+extern c fn infoReversed(info *void) i32 as sinty_dsd_info_reversed
+extern c fn mapData(mapping *void) *u8 as sinty_dsd_map_data
+extern c fn mapSize(mapping *void) usize as sinty_dsd_map_size
+extern c fn planeLength(meta *void) *usize as sinty_dsd_plane_length
+extern c fn planeOffsets(meta *void) *usize as sinty_dsd_plane_offsets
+extern c fn mapBuffer(buffer *void, mapping *void, flags u32)
+    i32 as gst_buffer_map
+extern c fn unmapBuffer(buffer *void, mapping *void) void as gst_buffer_unmap
+extern c fn planeType() usize as gst_dsd_plane_offset_meta_api_get_type
+extern c fn getMeta(buffer *void, kind usize) *void as gst_buffer_get_meta
+extern c fn addPlanes(
+    buffer *void,
+    channels i32,
+    bytes usize,
+    offsets *const usize
+) *void as gst_buffer_add_dsd_plane_offset_meta
+extern c fn assertOutput() void as sinty_dsd_assert_output
+extern c fn convert(
+    input *const u8,
+    output *u8,
+    inFormat u32,
+    outFormat u32,
+    inLayout u32,
+    outLayout u32,
+    inOffsets *const usize,
+    outOffsets *const usize,
+    bytes usize,
+    channels i32,
+    reverse i32
+) void as gst_dsd_convert
+
+/// Attach plane metadata after the base class allocates the output.
+/// SAFETY: outputInfo describes the negotiated layout.
+extern c fn PrepareOutput(
+    status i32,
+    output *void,
+    outputInfo *void
+) i32 as sinty_dsd_prepare_output {
+    if status != 0 return status
+    // SAFETY: the base class supplies a writable buffer on success.
+    unsafe {
+        if infoLayout(outputInfo) == 1 {
+            if isNull(output) {
+                assertOutput()
+                return -5
+            }
+            discard addPlanes(output, infoChannels(outputInfo), 0,
+                null<*const usize>())
+        }
+    }
+    0
+}
+
+fn writeOffsets(meta *void, bytes usize, channels usize) *const usize {
+    // SAFETY: the output metadata has space for each negotiated channel.
+    unsafe {
+        const length = bytes / channels
+        const offsets = planeOffsets(meta)
+        *planeLength(meta) = length
+        var i usize = 0
+        while i < channels {
+            *(offsets + i) = length * i
+            i += 1
+        }
+        return offsets
+    }
+}
+
+fn convertMapped(
+    inInfo *void,
+    outInfo *void,
+    inMap *void,
+    outMap *void,
+    inMeta *void,
+    outMeta *void
+) void {
+    // SAFETY: both buffers are mapped; any plane metadata remains live.
+    unsafe {
+        const channels = infoChannels(inInfo)
+        const count = usize.From(channels) else {
+            panic("invalid negotiated DSD channel count")
+        }
+        const bytes = if isNull(inMeta) { mapSize(inMap) }
+            else { *planeLength(inMeta) * count }
+        const inOffsets = if isNull(inMeta) { null<*const usize>() }
+            else { planeOffsets(inMeta) }
+        const outOffsets = if isNull(outMeta) { null<*const usize>() }
+            else { writeOffsets(outMeta, bytes, count) }
+        const reverse i32 = if infoReversed(inInfo) != infoReversed(outInfo) {
+            1
+        } else { 0 }
+        convert(mapData(inMap), mapData(outMap), infoFormat(inInfo),
+            infoFormat(outInfo), infoLayout(inInfo), infoLayout(outInfo),
+            inOffsets, outOffsets, bytes, channels, reverse)
+    }
+}
+
+/// Convert the negotiated DSD buffers, including any plane offsets.
+/// SAFETY: buffers, info records and mapping storage belong to this transform.
+extern c fn Transform(
+    input *void,
+    output *void,
+    inInfo *void,
+    outInfo *void,
+    inMap *void,
+    outMap *void
+) i32 as sinty_dsd_transform {
+    // SAFETY: each successful map is released once in reverse order.
+    unsafe {
+        const kind = planeType()
+        const inMeta = if infoLayout(inInfo) == 1 { getMeta(input, kind) }
+            else { null<*void>() }
+        if infoLayout(inInfo) == 1 && isNull(inMeta) return -5
+        const outMeta = if infoLayout(outInfo) == 1 { getMeta(output, kind) }
+            else { null<*void>() }
+        if infoLayout(outInfo) == 1 && isNull(outMeta) return -5
+        if mapBuffer(input, inMap, 1) == 0 return -5
+        if mapBuffer(output, outMap, 2) == 0 {
+            unmapBuffer(input, inMap)
+            return -5
+        }
+        convertMapped(inInfo, outInfo, inMap, outMap, inMeta, outMeta)
+        unmapBuffer(output, outMap)
+        unmapBuffer(input, inMap)
+    }
+    0
+}

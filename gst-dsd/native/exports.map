@@ -1,0 +1,7 @@
+{
+	global:
+		gst_plugin_dsd_get_desc;
+		gst_plugin_dsd_register;
+	local:
+		*;
+};

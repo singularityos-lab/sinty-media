@@ -1,6 +1,7 @@
 format foundation.workspace/v1
 member gst-allocators gst-allocators library
 member gst-controller gst-controller library
+member gst-dsd gst-dsd library
 member gst-fft gst-fft library
 member gst-net gst-net library
 member gst-riff gst-riff library

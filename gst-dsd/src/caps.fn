@@ -1,0 +1,98 @@
+package sinty.dsd
+
+extern c fn readInfo(info *void, caps *void) i32 as gst_dsd_info_from_caps
+extern c fn sameInfo(input *void, output *void) i32 as gst_dsd_info_is_equal
+extern c fn setPassthrough(base *void, enabled i32)
+    void as gst_base_transform_set_passthrough
+extern c fn copyCaps(caps *void) *void as gst_caps_copy
+extern c fn mapCaps(
+    caps *void,
+    map extern c fn(*void, *void, *void) i32,
+    data *void
+) i32 as gst_caps_map_in_place
+extern c fn removeField(structure *void, field *const u8)
+    void as gst_structure_remove_field
+extern c fn intersectCaps(left *void, right *void, mode u32)
+    *void as gst_caps_intersect_full
+extern c fn unrefCaps(caps *void) void as gst_caps_unref
+extern c fn templateCaps(template *void) *void
+    as gst_static_pad_template_get_caps
+extern c fn infoWidth(info *void) usize as sinty_dsd_info_width
+
+/// Configure input and output layouts and the passthrough state.
+/// SAFETY: base and both caps are live. Info storage belongs to base.
+extern c fn SetCaps(
+    base *void,
+    input *void,
+    output *void,
+    inInfo *void,
+    outInfo *void
+) i32 as sinty_dsd_set_caps {
+    // SAFETY: both info pointers refer to writable GstDsdInfo records.
+    unsafe {
+        if readInfo(inInfo, input) == 0 return 0
+        if readInfo(outInfo, output) == 0 return 0
+        setPassthrough(base, sameInfo(inInfo, outInfo))
+    }
+    1
+}
+
+/// Strip the three fields the converter can change during negotiation.
+/// SAFETY: GStreamer passes a writable structure during the caps map.
+extern c fn StripFormat(features *void, structure *void, data *void)
+    i32 as sinty_dsd_strip_format {
+    discard features
+    discard data
+    // SAFETY: the structure is owned by the writable caps copy.
+    unsafe {
+        removeField(structure, cString("format"))
+        removeField(structure, cString("layout"))
+        removeField(structure, cString("reversed-bytes"))
+    }
+    1
+}
+
+/// Return the compatible caps in the filter's preferred order.
+/// SAFETY: caps and template are live. Filter is nullable and borrowed.
+extern c fn TransformCaps(
+    caps *void,
+    filter *void,
+    template *void,
+    mode u32
+) *void as sinty_dsd_transform_caps {
+    // SAFETY: each intersection yields a new owned caps reference.
+    unsafe {
+        const input = copyCaps(caps)
+        discard mapCaps(input, StripFormat, null<*void>())
+        const supported = templateCaps(template)
+        const common = intersectCaps(input, supported, mode)
+        unrefCaps(input)
+        unrefCaps(supported)
+        if isNull(filter) return common
+        const result = intersectCaps(filter, common, mode)
+        unrefCaps(common)
+        return result
+    }
+}
+
+/// Round the output down to a whole sample of the wider grouping format.
+/// SAFETY: both caps are live; info records and output size are writable.
+extern c fn TransformSize(
+    caps *void,
+    other *void,
+    size usize,
+    outputSize *usize,
+    inInfo *void,
+    outInfo *void
+) i32 as sinty_dsd_transform_size {
+    // SAFETY: the two GstDsdInfo scratch records live for this call.
+    unsafe {
+        if readInfo(inInfo, caps) == 0 return 0
+        if readInfo(outInfo, other) == 0 return 0
+        const inWidth = infoWidth(inInfo)
+        const outWidth = infoWidth(outInfo)
+        const width = if inWidth > outWidth { inWidth } else { outWidth }
+        *outputSize = (size / width) * width
+    }
+    1
+}

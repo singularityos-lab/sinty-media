@@ -355,7 +355,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "volume", .root = "plugins/volume.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-audio-1.0" } },
         .{ .name = "basedebug", .root = "plugins/basedebug.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0" } },
         .{ .name = "overlaycomposition", .root = "plugins/overlaycomposition.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0" } },
-        .{ .name = "dsd", .root = "plugins/dsd.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-audio-1.0" } },
+        .{ .name = "dsd", .root = "gst-dsd/Makefile", .system = &.{} },
         .{ .name = "audiorate", .root = "plugins/audiorate.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-audio-1.0" } },
         .{ .name = "videoconvertscale", .root = "plugins/videoconvertscale.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-video-1.0" } },
         .{ .name = "pbtypes", .root = "plugins/pbtypes.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-video-1.0", "gstreamer-audio-1.0" } },
@@ -424,6 +424,26 @@ pub fn build(b: *std.Build) void {
             const dir = run.addPrefixedOutputDirectoryArg("BUILD_DIR=", "sintymedia");
             const file = dir.path(b, "libgstsintymedia.so");
             const inst = b.addInstallFileWithDir(file, .{ .custom = "plugins" }, "libgstsintymedia.so");
+            plugin_step.dependOn(&inst.step);
+            continue;
+        }
+        if (std.mem.eql(u8, pl.name, "dsd")) {
+            const run = b.addSystemCommand(&.{ "make", "-C", "gst-dsd" });
+            run.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
+            nativeTarget(b, run, target);
+            const config_header = b.addWriteFiles().add("dsd-config.h", b.fmt(
+                "#define SINTY_PLUGIN_PACKAGE \"{s}\"\n#define SINTY_PLUGIN_ORIGIN \"{s}\"\n",
+                .{ cStringBytes(b, plugin_package), cStringBytes(b, plugin_origin) },
+            ));
+            run.addPrefixedFileArg("CONFIG_HEADER=", config_header);
+            for ([_][]const u8{
+                "gst-dsd/Makefile", "gst-dsd/foundation.package",
+                "gst-dsd/foundation.lock", "gst-dsd/src/caps.fn",
+                "gst-dsd/src/buffer.fn", "gst-dsd/native/plugin.c",
+                "gst-dsd/native/exports.map", "tools/foundation-cc.sh",
+            }) |file| run.addFileInput(b.path(file));
+            const dir = run.addPrefixedOutputDirectoryArg("BUILD_DIR=", "dsd");
+            const inst = b.addInstallFileWithDir(dir.path(b, "libgstdsd.so"), .{ .custom = "plugins" }, "libgstdsd.so");
             plugin_step.dependOn(&inst.step);
             continue;
         }

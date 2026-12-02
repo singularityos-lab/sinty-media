@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root sinty.dsd 0.1.0
+target linux
+native c sinty_dsd - sha256:68f74b0798568d75264cbb8daedd47880b79cf352139c72c17b734ea982387b3
