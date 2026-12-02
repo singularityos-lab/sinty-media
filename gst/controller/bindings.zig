@@ -218,34 +218,44 @@ fn directFinalize(o: [*c]c.GObject) callconv(.c) void {
     direct_parent.?.finalize.?(o);
 }
 
-const DirectState = extern struct {
+const DirectSyncState = extern struct {
     self: *Direct,
     source: [*c]Source,
     property: [*c]const u8,
-    value_type: c.GType,
     current: *c.GValue,
     last: *f64,
-    size: usize,
     box: *const fn ([*c]Direct, f64, [*c]c.GValue) callconv(.c) void,
+};
+
+const DirectState = extern struct {
+    sync: DirectSyncState,
+    value_type: c.GType,
+    size: usize,
     write: *const fn ([*c]Direct, f64, c.gpointer) callconv(.c) void,
 };
 
-extern fn sinty_controller_direct_sync(*const DirectState, [*c]c.GstObject, u64, u64) c.gboolean;
+extern fn sinty_controller_direct_sync(*const DirectSyncState, [*c]c.GstObject, u64, u64) c.gboolean;
 extern fn sinty_controller_direct_value(*const DirectState, u64) [*c]c.GValue;
 extern fn sinty_controller_direct_array(*const DirectState, u64, u64, c.guint, c.gpointer) c.gboolean;
 extern fn sinty_controller_direct_values(*const DirectState, u64, u64, c.guint, [*c]c.GValue) c.gboolean;
 
-fn directState(self: *Direct) DirectState {
-    const binding = bind(self);
+fn directSyncState(self: *Direct, binding: *Binding) DirectSyncState {
     return .{
         .self = self,
         .source = self.cs,
         .property = binding.name,
-        .value_type = binding.pspec.*.value_type,
         .current = &self.cur_value,
         .last = &self.last_value,
-        .size = @intCast(self.byte_size),
         .box = self.convert_g_value.?,
+    };
+}
+
+fn directState(self: *Direct) DirectState {
+    const binding = bind(self);
+    return .{
+        .sync = directSyncState(self, binding),
+        .value_type = binding.pspec.*.value_type,
+        .size = @intCast(self.byte_size),
         .write = self.convert_value.?,
     };
 }
@@ -254,7 +264,7 @@ fn directSync(b: [*c]Binding, object: [*c]c.GstObject, ts: c.GstClockTime, last:
     const self: *Direct = @ptrCast(@alignCast(b));
     if (!check.that(isDirect(b), "gst_direct_control_binding_sync_values", "GST_IS_DIRECT_CONTROL_BINDING (self)")) return 0;
     if (!check.that(b.*.pspec != null, "gst_direct_control_binding_sync_values", "GST_CONTROL_BINDING_PSPEC (self)")) return 0;
-    const state = directState(self);
+    const state = directSyncState(self, bind(self));
     return sinty_controller_direct_sync(&state, object, ts, last);
 }
 

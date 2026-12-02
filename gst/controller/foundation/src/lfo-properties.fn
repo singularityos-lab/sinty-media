@@ -49,40 +49,60 @@ extern c fn InitializeLfo(setup *const LfoSetup, choices *const SourceCallbacks)
     }
 }
 
-extern c fn SetLfoProperty(
+extern c fn SetLfoWave(
     setup *const LfoSetup,
     choices *const SourceCallbacks,
-    id u32,
     value *const void
-) i32 as sinty_controller_set_lfo_property {
-    if id == 0 || id > 5 return 0
-    // SAFETY: property dispatch supplies the instance state and a value of the installed type.
+) void as sinty_controller_set_lfo_wave {
+    // SAFETY: the source owns the lock and waveform callback slots.
     unsafe {
         const fields = *setup
-        if id == 2 {
-            const frequency = readDouble(value)
-            const period = LfoPeriod(frequency)
-            if period == 0 {
-                warnPrecondition(cString("GStreamer-Controller"),
-                    cString("gst_lfo_control_source_set_property"),
-                    cString("((GstClockTime) (GST_SECOND / frequency)) != 0"))
-                return 1
-            }
-            lockPoints(fields.Lock)
-            *fields.Frequency = frequency
-            *fields.Period = period
-            unlockController(fields.Lock)
-            return 1
-        }
         lockPoints(fields.Lock)
-        match LfoProperty.Id(id) {
-            Id(1): { discard selectWave(fields, choices, readEnum(value)) }
-            Id(3): { *fields.Shift = readUnsigned(value) }
-            Id(4): { *fields.Amplitude = readDouble(value) }
-            _: { *fields.Offset = readDouble(value) }
-        }
+        discard selectWave(fields, choices, readEnum(value))
         unlockController(fields.Lock)
-        return 1
+    }
+}
+
+extern c fn SetLfoFrequency(
+    lock *void,
+    frequencySlot *f64,
+    periodSlot *u64,
+    value *const void
+) void as sinty_controller_set_lfo_frequency {
+    // SAFETY: GObject supplies a double value and the source owns both state slots.
+    unsafe {
+        const frequency = readDouble(value)
+        const period = LfoPeriod(frequency)
+        if period == 0 {
+            warnPrecondition(cString("GStreamer-Controller"),
+                cString("gst_lfo_control_source_set_property"),
+                cString("((GstClockTime) (GST_SECOND / frequency)) != 0"))
+            return
+        }
+        lockPoints(lock)
+        *frequencySlot = frequency
+        *periodSlot = period
+        unlockController(lock)
+    }
+}
+
+extern c fn SetLfoShift(lock *void, shift *u64, value *const void)
+    void as sinty_controller_set_lfo_shift {
+    // SAFETY: the lock protects the timeshift slot and value has the installed ABI type.
+    unsafe {
+        lockPoints(lock)
+        *shift = readUnsigned(value)
+        unlockController(lock)
+    }
+}
+
+extern c fn SetLfoDouble(lock *void, field *f64, value *const void)
+    void as sinty_controller_set_lfo_double {
+    // SAFETY: the lock protects the selected double slot.
+    unsafe {
+        lockPoints(lock)
+        *field = readDouble(value)
+        unlockController(lock)
     }
 }
 

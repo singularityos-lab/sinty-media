@@ -1,14 +1,18 @@
 package sinty.controller
 
-struct DirectBinding {
+struct DirectSyncState {
     Self *void
     Source *void
     Property *const u8
-    Type usize
     Current *void
     Last *f64
-    Size usize
     Box extern c fn(*void, f64, *void) void
+}
+
+struct DirectBinding {
+    Sync DirectSyncState
+    Type usize
+    Size usize
     Write extern c fn(*void, f64, *u8) void
 }
 
@@ -26,7 +30,7 @@ extern c fn indexValue(values *void, i usize) *void as sinty_controller_index_va
 extern c fn setBindingProperty(object *void, name *const u8, value *void) void
     as g_object_set_property
 
-extern c fn SyncDirectBinding(binding *const DirectBinding, object *void, time u64, old u64)
+extern c fn SyncDirectBinding(binding *const DirectSyncState, object *void, time u64, old u64)
     i32 as sinty_controller_direct_sync {
     // SAFETY: the owner keeps the binding, callback, and current value live.
     unsafe {
@@ -51,11 +55,11 @@ extern c fn GetDirectBinding(binding *const DirectBinding, time u64)
     unsafe {
         var sample = Sample {}
         const state = *binding
-        if controlSample(state.Source, time, &sample) == 0 return null<*void>()
+        if controlSample(state.Sync.Source, time, &sample) == 0 return null<*void>()
         const output = allocateValue()
         discard initializeValue(output, state.Type)
-        const box = state.Box
-        box(state.Self, sample.Value, output)
+        const box = state.Sync.Box
+        box(state.Sync.Self, sample.Value, output)
         return output
     }
 }
@@ -69,7 +73,7 @@ fn writeDirectSamples(binding *const DirectBinding, input *f64, n usize, dest *u
         var i usize = 0
         while i < n {
             const sample = *(input + i)
-            if sample == sample { write(state.Self, sample, output) }
+            if sample == sample { write(state.Sync.Self, sample, output) }
             output = output + state.Size
             i += 1
         }
@@ -86,8 +90,8 @@ fn boxDirectSamples(binding *const DirectBinding, input *f64, n usize, values *v
             if sample == sample {
                 const value = indexValue(values, i)
                 discard initializeValue(value, state.Type)
-                const box = state.Box
-                box(state.Self, sample, value)
+                const box = state.Sync.Box
+                box(state.Sync.Self, sample, value)
             }
             i += 1
         }
@@ -105,7 +109,7 @@ extern c fn GetDirectArray(
     unsafe {
         const n = usize.From(count)
         const samples = allocateDoubles(n, 8)
-        const result = controlArray((*binding).Source, time, interval, count, samples)
+        const result = controlArray((*binding).Sync.Source, time, interval, count, samples)
         if result != 0 { writeDirectSamples(binding, samples, n, dest) }
         freeMemory(samples)
         return result
@@ -123,7 +127,7 @@ extern c fn GetDirectValues(
     unsafe {
         const n = usize.From(count)
         const samples = allocateDoubles(n, 8)
-        const result = controlArray((*binding).Source, time, interval, count, samples)
+        const result = controlArray((*binding).Sync.Source, time, interval, count, samples)
         if result != 0 { boxDirectSamples(binding, samples, n, dest) }
         freeMemory(samples)
         return result

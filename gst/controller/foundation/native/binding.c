@@ -3,6 +3,7 @@
 #include <gst/controller/gstproxycontrolbinding.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,23 +22,32 @@ uint64_t sinty_controller_binding_signed_bits(int64_t value)
 	return (uint64_t)value;
 }
 
+typedef double (*BindingRound)(double);
+
 static pthread_once_t round_once = PTHREAD_ONCE_INIT;
-static double (*libm_rint)(double);
+static _Atomic(BindingRound) libm_rint;
 
 static void resolve_round(void)
 {
 	void *handle = dlopen("libm.so.6", RTLD_LAZY);
 	if (!handle)
 		abort();
-	libm_rint = (double (*)(double))dlsym(handle, "rint");
-	if (!libm_rint)
+	BindingRound round = (BindingRound)dlsym(handle, "rint");
+	if (!round)
 		abort();
+	atomic_store_explicit(&libm_rint, round, memory_order_release);
 }
 
-double (*sinty_controller_binding_round(void))(double)
+static __attribute__((noinline, cold)) BindingRound resolve_binding_round(void)
 {
 	pthread_once(&round_once, resolve_round);
-	return libm_rint;
+	return atomic_load_explicit(&libm_rint, memory_order_acquire);
+}
+
+BindingRound sinty_controller_binding_round(void)
+{
+	BindingRound ready = atomic_load_explicit(&libm_rint, memory_order_acquire);
+	return ready ? ready : resolve_binding_round();
 }
 
 GValue *sinty_controller_allocate_value(void)

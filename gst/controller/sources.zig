@@ -395,7 +395,10 @@ const LfoSetup = extern struct {
 };
 
 extern fn sinty_controller_initialize_lfo(*const LfoSetup, [*]const SourceCallbacks) void;
-extern fn sinty_controller_set_lfo_property(*const LfoSetup, [*]const SourceCallbacks, c.guint, [*c]const c.GValue) c.gboolean;
+extern fn sinty_controller_set_lfo_wave(*const LfoSetup, [*]const SourceCallbacks, [*c]const c.GValue) void;
+extern fn sinty_controller_set_lfo_frequency(*c.GMutex, *f64, *u64, [*c]const c.GValue) void;
+extern fn sinty_controller_set_lfo_shift(*c.GMutex, *u64, [*c]const c.GValue) void;
+extern fn sinty_controller_set_lfo_double(*c.GMutex, *f64, [*c]const c.GValue) void;
 extern fn sinty_controller_get_lfo_property(*const LfoPriv, c.guint, [*c]c.GValue) c.gboolean;
 
 fn lfoSetup(s: *Lfo) LfoSetup {
@@ -432,9 +435,19 @@ fn lfoFinalize(o: [*c]c.GObject) callconv(.c) void {
 const LFO_FILE = "../libs/gst/controller/gstlfocontrolsource.c";
 
 fn lfoSet(o: [*c]c.GObject, id: c.guint, v: [*c]const c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
-    const setup = lfoSetup(@ptrCast(@alignCast(o)));
-    if (sinty_controller_set_lfo_property(&setup, &lfo_callbacks, id, v) == 0)
-        check.warnInvalid(o, id, spec, LFO_FILE, 496);
+    const s: *Lfo = @ptrCast(@alignCast(o));
+    const priv = lfoPriv(s);
+    switch (id) {
+        1 => {
+            const setup = lfoSetup(s);
+            sinty_controller_set_lfo_wave(&setup, &lfo_callbacks, v);
+        },
+        2 => sinty_controller_set_lfo_frequency(&s.lock, &priv.frequency, &priv.period, v),
+        3 => sinty_controller_set_lfo_shift(&s.lock, &priv.timeshift, v),
+        4 => sinty_controller_set_lfo_double(&s.lock, &priv.amplitude, v),
+        5 => sinty_controller_set_lfo_double(&s.lock, &priv.offset, v),
+        else => check.warnInvalid(o, id, spec, LFO_FILE, 496),
+    }
 }
 
 fn lfoGet(o: [*c]c.GObject, id: c.guint, v: [*c]c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
