@@ -1,8 +1,36 @@
 #include <gst/net/gstnettimepacket.h>
+#include <string.h>
 
 GstNetTimePacket *sinty_net_allocate_packet(void)
 {
 	return g_new0(GstNetTimePacket, 1);
+}
+
+G_STATIC_ASSERT(sizeof(GstNetTimePacket) == GST_NET_TIME_PACKET_SIZE);
+
+void sinty_net_translate_time_packet(GstNetTimePacket *dest, const GstNetTimePacket *source,
+				     gboolean little_endian);
+
+GstNetTimePacket *gst_net_time_packet_new(const guint8 *buffer)
+{
+	GstNetTimePacket *packet = g_new(GstNetTimePacket, 1);
+	if (buffer)
+		memcpy(packet, buffer, sizeof(*packet));
+	sinty_net_translate_time_packet(packet, buffer ? packet : NULL,
+					 G_BYTE_ORDER == G_LITTLE_ENDIAN);
+	return packet;
+}
+
+void gst_net_time_packet_free(GstNetTimePacket *packet)
+{
+	g_free(packet);
+}
+
+guint8 *gst_net_time_packet_serialize(const GstNetTimePacket *packet)
+{
+	GstNetTimePacket *buffer = g_new(GstNetTimePacket, 1);
+	sinty_net_translate_time_packet(buffer, packet, G_BYTE_ORDER == G_LITTLE_ENDIAN);
+	return (guint8 *) buffer;
 }
 
 gboolean sinty_net_would_block(const GError *error)

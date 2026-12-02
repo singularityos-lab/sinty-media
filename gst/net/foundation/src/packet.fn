@@ -11,7 +11,6 @@ struct ReceiveFailure {
 
 extern c fn allocatePacket() *TimePacket as sinty_net_allocate_packet
 extern c fn allocateBytes(size usize) *u8 as g_malloc0
-extern c fn freePacket(packet *TimePacket) void as g_free
 extern c fn freeBytes(data *u8) void as sinty_net_free_bytes
 extern c fn socketType() usize as g_socket_get_type
 extern c fn addressType() usize as g_socket_address_get_type
@@ -48,13 +47,6 @@ fn readWord(data *const u8) u32 {
     }
 }
 
-fn readTimestamp(data *const u8) u64 {
-    // SAFETY: the caller supplies eight readable network-order bytes.
-    unsafe {
-        return (u64.From(readWord(data)) << 32) | u64.From(readWord(data + 4))
-    }
-}
-
 fn byte(value u64) u8 {
     const octet = u8.From(value & 255) else { panic("byte out of range") }
     octet
@@ -70,14 +62,6 @@ fn writeWord(data *u8, value u64) void {
     }
 }
 
-fn writeTimestamp(data *u8, value u64) void {
-    // SAFETY: the caller supplies eight writable network-order bytes.
-    unsafe {
-        writeWord(data, value >> 32)
-        writeWord(data + 4, value)
-    }
-}
-
 fn require(condition bool, caller *const u8, expression *const u8) bool {
     if condition return true
     // SAFETY: diagnostics borrow static C strings.
@@ -90,24 +74,40 @@ fn validError(error **void) bool {
     unsafe { return isNull(error) || isNull(*error) }
 }
 
-extern c fn NewTimePacket(data *const u8) *TimePacket as gst_net_time_packet_new {
-    // SAFETY: a present packet buffer contains sixteen bytes.
-    unsafe {
-        const packet = allocatePacket()
-        if isNull(data) {
-            *packet = TimePacket {
-                Local = 18446744073709551615 Remote = 18446744073709551615
-            }
-        } else {
-            *packet = TimePacket { Local = readTimestamp(data) Remote = readTimestamp(data + 8) }
-        }
-        return packet
-    }
+extern c fn NewTimePacket(data *const u8) *TimePacket as gst_net_time_packet_new
+extern c fn SerializeTimePacket(packet *const TimePacket) *u8 as gst_net_time_packet_serialize
+
+fn swapTimestamp(value u64) u64 {
+    const byteMask u64 = 71777214294589695
+    const halfMask u64 = 281470681808895
+    const bytes = ((value & byteMask) << 8) | ((value >> 8) & byteMask)
+    const halves = ((bytes & halfMask) << 16) | ((bytes >> 16) & halfMask)
+    ((halves & 4294967295) << 32) | (halves >> 32)
 }
 
-extern c fn FreeTimePacket(packet *TimePacket) void as gst_net_time_packet_free {
-    // SAFETY: the caller transfers a GLib packet allocation.
-    unsafe { freePacket(packet) }
+extern c fn TranslateTimePacket(
+    dest *TimePacket,
+    source *const TimePacket,
+    littleEndian i32
+) void as sinty_net_translate_time_packet {
+    // SAFETY: source is either null or live, and dest holds a writable packet.
+    unsafe {
+        if isNull(source) {
+            *dest = TimePacket {
+                Local = 18446744073709551615 Remote = 18446744073709551615
+            }
+            return
+        }
+        const value = *source
+        if littleEndian == 0 {
+            *dest = value
+        } else {
+            *dest = TimePacket {
+                Local = swapTimestamp(value.Local)
+                Remote = swapTimestamp(value.Remote)
+            }
+        }
+    }
 }
 
 extern c fn CopyTimePacket(source *const TimePacket) *TimePacket as gst_net_time_packet_copy {
@@ -116,18 +116,6 @@ extern c fn CopyTimePacket(source *const TimePacket) *TimePacket as gst_net_time
         const packet = allocatePacket()
         *packet = *source
         return packet
-    }
-}
-
-extern c fn SerializeTimePacket(packet *const TimePacket) *u8
-    as gst_net_time_packet_serialize {
-    // SAFETY: the new buffer has sixteen writable bytes.
-    unsafe {
-        const data = allocateBytes(16)
-        const value = *packet
-        writeTimestamp(data, value.Local)
-        writeTimestamp(data + 8, value.Remote)
-        return data
     }
 }
 
