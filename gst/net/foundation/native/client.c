@@ -231,3 +231,18 @@ void sinty_net_client_assertion(const char *function, const char *expression)
 {
 	g_return_if_fail_warning("GStreamer-Net", function, expression);
 }
+
+void sinty_net_client_set_atomic(gint *slot, gint value)
+{
+	g_atomic_int_set(slot, value);
+}
+
+void sinty_net_client_warn_start(GstObject *clock)
+{
+	g_log("GStreamer-Net", G_LOG_LEVEL_WARNING, "failed to start clock '%s'", GST_OBJECT_NAME(clock));
+}
+
+gboolean sinty_net_client_get_mode(gint *slot)
+{
+	return g_atomic_int_get(slot);
+}

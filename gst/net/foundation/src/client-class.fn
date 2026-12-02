@@ -64,6 +64,18 @@ extern c fn FinishPublicClient(state *ClientState) void as sinty_net_public_clie
     }
 }
 
+fn replaceClientAddress(address *u8, value *const void) *u8 {
+    // SAFETY: the clock owns its old address and GObject supplies a string value.
+    unsafe {
+        freeBytes(address)
+        return if isNull(providerGetText(value)) {
+            duplicateText(cString("127.0.0.1"))
+        } else {
+            providerDuplicateText(value)
+        }
+    }
+}
+
 extern c fn SetClientProperty(
     state *ClientState,
     owner *void,
@@ -82,12 +94,7 @@ extern c fn SetClientProperty(
         var update = false
         match ClientProperty.Id(id) {
             Id(1): {
-                freeBytes((*state).Address)
-                (*state).Address = if isNull(providerGetText(value)) {
-                    duplicateText(cString("127.0.0.1"))
-                } else {
-                    providerDuplicateText(value)
-                }
+                (*state).Address = replaceClientAddress((*state).Address, value)
             }
             Id(2): { (*state).Port = providerGetInt(value) }
             Id(3): {
@@ -210,5 +217,97 @@ extern c fn NewNtpClient(
             return null<*void>()
         }
         return newClockObject(ntpClockType(), name, address, port, base)
+    }
+}
+
+struct InternalClientConfig {
+    Address *u8
+    Port i32
+    Ntp i32
+    Dscp i32
+}
+
+extern c fn clientSetAtomic(&slot i32, value i32) void as sinty_net_client_set_atomic
+extern c fn clientMode(&slot i32) i32 as sinty_net_client_get_mode
+extern c fn clientSetTimeout(clock *void, wait u64) void as gst_clock_set_timeout
+extern c fn warnClientStart(clock *void) void as sinty_net_client_warn_start
+
+extern c fn InitInternalClient(
+    config *InternalClientConfig,
+    timing *const ClientTiming
+) void as sinty_net_internal_client_init {
+    // SAFETY: the clock and its timing slots are exclusive during instance initialization.
+    unsafe {
+        (*config).Address = duplicateText(cString("127.0.0.1"))
+        (*config).Port = 5637
+        (*config).Dscp = -1
+        const state = *timing
+        clientSetTimeout(state.Clock, 1000000000)
+        *state.Average = 18446744073709551615
+        *state.Limit = 1000000000
+        *state.MinInterval = 50000000
+        *state.RemotePoll = 18446744073709551615
+        *state.Missing = 9
+    }
+}
+
+extern c fn SetInternalClientProperty(
+    config *InternalClientConfig,
+    owner *void,
+    id u32,
+    value *const void,
+    spec *void
+) void as sinty_net_internal_client_set {
+    // SAFETY: property values remain live during dispatch and the object protects its config.
+    unsafe {
+        const mutex = clientObjectMutex(owner)
+        lockClient(mutex)
+        match ClientProperty.Id(id) {
+            Id(1): { (*config).Address = replaceClientAddress((*config).Address, value) }
+            Id(2): { (*config).Port = providerGetInt(value) }
+            Id(8): { clientSetAtomic(&(*config).Ntp, providerGetBool(value)) }
+            _: {
+                unlockClient(mutex)
+                warnClientProperty(owner, id, spec, 295)
+                return
+            }
+        }
+        unlockClient(mutex)
+    }
+}
+
+extern c fn GetInternalClientProperty(
+    config *InternalClientConfig,
+    owner *void,
+    id u32,
+    value *void,
+    spec *void
+) void as sinty_net_internal_client_get {
+    // SAFETY: GObject supplies writable storage for the property.
+    unsafe {
+        match ClientProperty.Id(id) {
+            Id(1): {
+                const mutex = clientObjectMutex(owner)
+                lockClient(mutex)
+                providerPutText(value, (*config).Address)
+                unlockClient(mutex)
+            }
+            Id(2): { providerPutInt(value, (*config).Port) }
+            Id(8): { providerPutBool(value, clientMode(&(*config).Ntp)) }
+            _: { warnClientProperty(owner, id, spec, 319) }
+        }
+    }
+}
+
+extern c fn ConstructInternalClient(
+    lifecycle *const ClientLifecycle,
+    corrupt *i32
+) void as sinty_net_internal_client_construct {
+    // SAFETY: the caller owns the instance until construction is complete.
+    unsafe {
+        if StartClient(lifecycle) == 0 {
+            warnClientStart((*lifecycle).Clock)
+            *corrupt = 1
+        }
     }
 }

@@ -231,6 +231,7 @@ pub fn build(b: *std.Build) void {
             root.addCSourceFile(.{ .file = b.path(net_path ++ "/native/meta.c") });
             root.addCSourceFile(.{ .file = b.path(net_path ++ "/native/provider.c") });
             root.addCSourceFile(.{ .file = b.path(net_path ++ "/native/client.c") });
+            root.addCSourceFile(.{ .file = b.path(net_path ++ "/native/client-types.c") });
         }
         const lib = b.addLibrary(.{
             .name = l.name,
@@ -278,6 +279,7 @@ pub fn build(b: *std.Build) void {
             tm.addCSourceFile(.{ .file = b.path(net_path ++ "/native/meta.c") });
             tm.addCSourceFile(.{ .file = b.path(net_path ++ "/native/provider.c") });
             tm.addCSourceFile(.{ .file = b.path(net_path ++ "/native/client.c") });
+            tm.addCSourceFile(.{ .file = b.path(net_path ++ "/native/client-types.c") });
         }
         const t = b.addTest(.{ .root_module = tm, .use_llvm = true });
         if (fft or net) t.lto = .thin;
