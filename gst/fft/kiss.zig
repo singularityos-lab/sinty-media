@@ -2,6 +2,8 @@ const std = @import("std");
 const c = @import("../c.zig").c;
 const libm = @import("../libm.zig");
 
+extern fn sinty_fft_factor(n: usize, out: *[64]usize) void;
+
 const PI: f64 = 3.141592653589793238462643383279502884197169399375105820974944;
 const PI_R: f64 = 3.14159265358979323846264338327;
 
@@ -265,28 +267,6 @@ pub fn Fft(comptime T: type) type {
             }
         }
 
-        fn factor(n_in: usize, buf: *[64]usize) void {
-            var n = n_in;
-            var p: usize = 4;
-            const limit = c.floor(c.sqrt(@floatFromInt(n_in)));
-            var i: usize = 0;
-            while (true) {
-                while (n % p != 0) {
-                    p = switch (p) {
-                        4 => 2,
-                        2 => 3,
-                        else => p + 2,
-                    };
-                    if (@as(f64, @floatFromInt(p)) > limit) p = n;
-                }
-                n /= p;
-                buf[i] = p;
-                buf[i + 1] = n;
-                i += 2;
-                if (n <= 1) break;
-            }
-        }
-
         pub fn complexFft(st: *const State, input: [*]const Cpx, out: [*]Cpx) void {
             if (@intFromPtr(input) == @intFromPtr(out)) {
                 const tmp: [*]Cpx = @ptrCast(@alignCast(c.g_malloc(@sizeOf(Cpx) * st.nfft)));
@@ -310,7 +290,7 @@ pub fn Fft(comptime T: type) type {
                 if (inverse) phase *= -1;
                 st.twiddles[i] = cexp(phase);
             }
-            factor(n, &st.factors);
+            sinty_fft_factor(n, &st.factors);
             for (0..n / 2) |i| {
                 var phase = -PI_R * (@as(f64, @floatFromInt(i + 1)) / @as(f64, @floatFromInt(n)) + 0.5);
                 if (inverse) phase *= -1;
@@ -377,17 +357,4 @@ pub fn Fft(comptime T: type) type {
             complexFft(st, st.tmp.ptr, @ptrCast(time));
         }
     };
-}
-
-pub fn nextFastSize(n_in: c_int) c_int {
-    var n = n_in;
-    while (true) {
-        var m = n;
-        while (@rem(m, 2) == 0) m = @divTrunc(m, 2);
-        while (@rem(m, 3) == 0) m = @divTrunc(m, 3);
-        while (@rem(m, 5) == 0) m = @divTrunc(m, 5);
-        if (m <= 1) break;
-        n += 1;
-    }
-    return n;
 }

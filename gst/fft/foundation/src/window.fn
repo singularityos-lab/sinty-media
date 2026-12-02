@@ -1,0 +1,40 @@
+package sinty.fft
+
+extern c fn cosineNative() extern c fn(f64) f64 as sinty_fft_cosine
+extern c fn narrowI16(value f64) i16 as sinty_fft_i16
+extern c fn narrowI32(value f64) i32 as sinty_fft_i32
+extern c fn narrowF32(value f64) f32 as sinty_fft_f32
+
+extern c fn Window(
+    s16 *i16,
+    s32 *i32,
+    f32s *f32,
+    f64s *f64,
+    length u32,
+    kind u32
+) void as sinty_fft_window {
+    const pi f64 = 3.14159265358979323846264338327950288
+    const l = f64.From(length)
+    var i u32 = 0
+    // SAFETY: the single non-null buffer spans length mutable samples.
+    unsafe {
+        const cosine = cosineNative()
+        while i < length {
+            const at = usize.From(i)
+            const x = f64.From(i)
+            var k f64 = 1.0
+            if kind == 1 { k = 0.53836 - 0.46164 * cosine(2.0 * pi * x / l) }
+            if kind == 2 { k = 0.5 - 0.5 * cosine(2.0 * pi * x / l) }
+            if kind == 3 {
+                const d = (2.0 * x - l) / l
+                k = 1.0 - (d if d >= 0.0 else -d)
+            }
+            if kind == 4 { k = 0.42 - 0.5 * cosine(2.0 * x / l) + 0.08 * cosine(4.0 * x / l) }
+            if !isNull(s16) { *(s16 + at) = narrowI16(f64.From(*(s16 + at)) * k) }
+            if !isNull(s32) { *(s32 + at) = narrowI32(f64.From(*(s32 + at)) * k) }
+            if !isNull(f32s) { *(f32s + at) = narrowF32(f64.From(*(f32s + at)) * k) }
+            if !isNull(f64s) { *(f64s + at) *= k }
+            i += 1
+        }
+    }
+}

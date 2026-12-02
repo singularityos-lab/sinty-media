@@ -1,0 +1,6 @@
+{
+	global:
+		gst_fft_*;
+	local:
+		*;
+};

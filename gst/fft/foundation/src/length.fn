@@ -1,0 +1,49 @@
+package sinty.fft
+
+fn smooth(n i64) bool {
+    var m = n
+    while m % 2 == 0 { m /= 2 }
+    while m % 3 == 0 { m /= 3 }
+    while m % 5 == 0 { m /= 5 }
+    m <= 1
+}
+
+extern c fn FastLength(n i32) i32 as gst_fft_next_fast_length {
+    var size = (i64.From(n) + 1) / 2
+    if size == 0 return 0
+    while !smooth(size) { size += 1 }
+    const length = i32.From(size * 2) else { panic("FFT length out of range") }
+    length
+}
+
+fn nextFactor(p usize) usize {
+    if p == 4 return 2
+    if p == 2 return 3
+    p + 2
+}
+
+fn divisor(remaining usize, start usize, n usize) usize {
+    var p = start
+    while remaining % p != 0 {
+        p = nextFactor(p)
+        if p > n / p return remaining
+    }
+    p
+}
+
+extern c fn Factor(n usize, out *usize) void as sinty_fft_factor {
+    var remaining = n
+    var p usize = 4
+    var at usize = 0
+    // SAFETY: n is bounded by the positive C int FFT length and out holds 64 factors.
+    unsafe {
+        while true {
+            p = divisor(remaining, p, n)
+            remaining /= p
+            *(out + at) = p
+            *(out + (at + 1)) = remaining
+            if remaining <= 1 return
+            at += 2
+        }
+    }
+}

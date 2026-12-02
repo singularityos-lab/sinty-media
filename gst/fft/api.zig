@@ -1,7 +1,14 @@
-const std = @import("std");
 const c = @import("../c.zig").c;
-const libm = @import("../libm.zig");
 const kiss = @import("kiss.zig");
+
+extern fn sinty_fft_window(
+    s16: ?[*]i16,
+    s32: ?[*]i32,
+    f32s: ?[*]f32,
+    f64s: ?[*]f64,
+    len: c_uint,
+    kind: c_uint,
+) void;
 
 const DOMAIN = "GStreamer-FFT";
 
@@ -56,35 +63,23 @@ fn Api(comptime T: type, comptime tag: []const u8, comptime assert_line: c_int) 
             c.g_free(s);
         }
 
-        fn scale(x: T, k: f64) T {
-            if (@typeInfo(T) == .int) return @intFromFloat(@as(f64, @floatFromInt(x)) * k);
-            return @floatCast(@as(f64, x) * k);
-        }
-
         fn window(self: ?*anyopaque, time: [*c]T, kind: c.GstFFTWindow) callconv(.c) void {
             const fname = "gst_fft_" ++ tag ++ "_window";
             if (!that(self != null, fname, "self")) return;
             if (!that(time != null, fname, "timedata")) return;
             const s: *Self = @ptrCast(@alignCast(self));
-            const len = s.len;
-            const lf: f64 = @floatFromInt(len);
-            var i: c.gint = 0;
-            switch (kind) {
-                c.GST_FFT_WINDOW_RECTANGULAR => {},
-                c.GST_FFT_WINDOW_HAMMING => while (i < len) : (i += 1) {
-                    time[@intCast(i)] = scale(time[@intCast(i)], 0.53836 - 0.46164 * libm.cos(2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / lf));
-                },
-                c.GST_FFT_WINDOW_HANN => while (i < len) : (i += 1) {
-                    time[@intCast(i)] = scale(time[@intCast(i)], 0.5 - 0.5 * libm.cos(2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / lf));
-                },
-                c.GST_FFT_WINDOW_BARTLETT => while (i < len) : (i += 1) {
-                    time[@intCast(i)] = scale(time[@intCast(i)], 1.0 - c.fabs((2.0 * @as(f64, @floatFromInt(i)) - lf) / lf));
-                },
-                c.GST_FFT_WINDOW_BLACKMAN => while (i < len) : (i += 1) {
-                    const fi: f64 = @floatFromInt(i);
-                    time[@intCast(i)] = scale(time[@intCast(i)], 0.42 - 0.5 * libm.cos((2.0 * fi) / lf) + 0.08 * libm.cos((4.0 * fi) / lf));
-                },
-                else => c.g_assertion_message_expr(DOMAIN, "../gst-libs/gst/fft/gstfft" ++ tag ++ ".c", assert_line, "gst_fft_" ++ tag ++ "_window", null),
+            if (kind > c.GST_FFT_WINDOW_BLACKMAN) {
+                c.g_assertion_message_expr(DOMAIN, "../gst-libs/gst/fft/gstfft" ++ tag ++ ".c", assert_line, fname, null);
+                return;
+            }
+            if (kind == c.GST_FFT_WINDOW_RECTANGULAR) return;
+            const len: c_uint = @intCast(s.len);
+            switch (T) {
+                i16 => sinty_fft_window(time, null, null, null, len, kind),
+                i32 => sinty_fft_window(null, time, null, null, len, kind),
+                f32 => sinty_fft_window(null, null, time, null, len, kind),
+                f64 => sinty_fft_window(null, null, null, time, len, kind),
+                else => unreachable,
             }
         }
 
@@ -103,8 +98,4 @@ comptime {
     _ = Api(i32, "s32", 216);
     _ = Api(f32, "f32", 217);
     _ = Api(f64, "f64", 217);
-}
-
-pub export fn gst_fft_next_fast_length(n: c.gint) c.gint {
-    return 2 * kiss.nextFastSize(@divTrunc(n + 1, 2));
 }

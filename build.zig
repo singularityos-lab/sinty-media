@@ -120,6 +120,17 @@ pub fn build(b: *std.Build) void {
     config.addOption([]const u8, "plugin_subdir", relativeTo(prefix, if (flat) "/usr/lib" else pkgVar(b, "libdir", "/usr/lib")));
     config.addOption([]const u8, "helper_subdir", relativeTo(prefix, libexec));
 
+    const fft_path = "gst/fft/foundation";
+    const fft_build = b.addSystemCommand(&.{ "make", "-C", fft_path });
+    fft_build.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
+    nativeTarget(b, fft_build, target);
+    const fft_inputs = [_][]const u8{
+        "Makefile", "foundation.package", "foundation.lock", "src/length.fn", "src/window.fn",
+    };
+    for (fft_inputs) |file| fft_build.addFileInput(b.path(b.pathJoin(&.{ fft_path, file })));
+    fft_build.addFileInput(b.path("tools/foundation-cc.sh"));
+    const fft_out = fft_build.addPrefixedOutputDirectoryArg("BUILD_DIR=", "fft");
+
     for (libs) |l| {
         const root = gstModule(b, l.root, target, optimize, l.system);
         root.addOptions("config", config);
@@ -128,6 +139,11 @@ pub fn build(b: *std.Build) void {
                 if (std.mem.eql(u8, name, l.name)) root.addCSourceFile(.{ .file = b.path(b.fmt("gst/va/{s}.c", .{name})) });
             }
         }
+        const fft = std.mem.eql(u8, l.name, "gstfft-1.0");
+        if (fft) {
+            root.addObjectFile(fft_out.path(b, "lib/libsinty_fft.a"));
+            root.addCSourceFile(.{ .file = b.path(fft_path ++ "/native/convert.c") });
+        }
         const lib = b.addLibrary(.{
             .name = l.name,
             .linkage = .dynamic,
@@ -135,13 +151,21 @@ pub fn build(b: *std.Build) void {
             .root_module = root,
             .use_llvm = true,
         });
-        if (l.dest) |d| {
-            media_step.dependOn(&b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = d } } }).step);
-        } else {
-            media_step.dependOn(&b.addInstallArtifact(lib, .{}).step);
+        const inst = if (l.dest) |d|
+            b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = d } } })
+        else
+            b.addInstallArtifact(lib, .{});
+        media_step.dependOn(&inst.step);
+        if (fft) {
+            lib.setVersionScript(b.path(fft_path ++ "/native/exports.map"));
+            b.step("fft", "build the GStreamer FFT library").dependOn(&inst.step);
         }
         const tm = gstModule(b, l.root, target, optimize, l.system);
         tm.addOptions("config", config);
+        if (fft) {
+            tm.addObjectFile(fft_out.path(b, "lib/libsinty_fft.a"));
+            tm.addCSourceFile(.{ .file = b.path(fft_path ++ "/native/convert.c") });
+        }
         const t = b.addTest(.{ .root_module = tm, .use_llvm = true });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }

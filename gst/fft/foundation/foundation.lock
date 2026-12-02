@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root sinty.fft 0.1.0
+target linux
+native c sinty_fft - sha256:7dfc4362b802b59c485d420292db4881667023422a4493c80591dbe87084851d
