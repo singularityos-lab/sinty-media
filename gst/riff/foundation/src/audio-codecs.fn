@@ -177,8 +177,8 @@ fn identifiedAudio(codec u16, format *AudioFormat, name **u8, reorder *i32) Audi
     // SAFETY: non-null output fields belong to the caller.
     unsafe {
         return match audioProfile(codec) {
-            Pcm: AudioCaps { Caps = pcmAudio(format, name, reorder) }
-            Float: AudioCaps { Caps = floatAudio(format, name, reorder) }
+            Pcm: AudioCaps { Caps = pcmAudio(format, name, reorder) RateAndChannels = false }
+            Float: AudioCaps { Caps = floatAudio(format, name, reorder) RateAndChannels = false }
             Adpcm: audioAdpcm(format, name, true)
             Dvi: audioAdpcm(format, name, false)
             ALaw: AudioCaps { Caps = audioLaw(format, name, false, false) }

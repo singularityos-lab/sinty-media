@@ -19,7 +19,13 @@ extern c fn integerAudioFormat(signed i32, endian i32, width i32, depth i32) i32
     as gst_audio_format_build_integer
 extern c fn audioFormatName(format i32) *const u8 as gst_audio_format_to_string
 extern c fn scaleAudio(n u64, mul i32, div i32) u64 as gst_util_uint64_scale_int
-extern c fn rawAudioCaps(format *const u8, channels i32) *void as sinty_riff_caps_audio_raw
+extern c fn rawAudioCaps(
+    format *const u8,
+    channels i32,
+    rate i32,
+    hasMask i32,
+    mask u64
+) *void as sinty_riff_caps_audio_raw
 extern c fn setAudioRate(caps *void, rate i32, channels i32) void as sinty_riff_caps_audio_rate
 extern c fn numberedAudioName(format *const u8, n i32) *u8 as sinty_riff_caps_name_number
 extern c fn prefixAudioName(prefix *const u8, old *u8) *u8 as sinty_riff_caps_name_prefix
@@ -73,6 +79,17 @@ fn pcmWidth(format *AudioFormat) i32 {
     }
 }
 
+fn pcmFormatCaps(media *const u8, channels i32, rate i32, reorder *i32) *void {
+    // SAFETY: the format is borrowed while creating the caller-owned caps.
+    unsafe {
+        if channels > 1 && channels <= 8 {
+            writeDefaultReorder(channels, reorder)
+            return rawAudioCaps(media, channels, rate, 1, fallbackChannelMask(channels))
+        }
+        return rawAudioCaps(media, channels, rate, 0, 0)
+    }
+}
+
 fn pcmAudio(format *AudioFormat, name **u8, reorder *i32) *void {
     // SAFETY: the optional header and channel map belong to the caller.
     unsafe {
@@ -88,8 +105,7 @@ fn pcmAudio(format *AudioFormat, name **u8, reorder *i32) *void {
         const kind = rawAudioInteger(width)
         if kind == 0 return null<*void>()
         const count = i32.From((*format).Channels)
-        const caps = rawAudioCaps(audioFormatName(kind), count)
-        if count <= 8 { defaultAudioMask(caps, count, reorder) }
+        const caps = pcmFormatCaps(audioFormatName(kind), count, (*format).Rate, reorder)
         nameAudioBits(name, cString("Uncompressed %d-bit PCM audio"), (*format).Bits)
         return caps
     }
@@ -107,8 +123,7 @@ fn floatAudio(format *AudioFormat, name **u8, reorder *i32) *void {
         if count <= 0 || (align != 8 * count && align != 4 * count) return null<*void>()
         const width = align * 8 / count
         const media = if width == 64 { cString("F64LE") } else { cString("F32LE") }
-        const caps = rawAudioCaps(media, count)
-        if count <= 8 { defaultAudioMask(caps, count, reorder) }
+        const caps = pcmFormatCaps(media, count, (*format).Rate, reorder)
         nameAudioBits(name, cString("Uncompressed %d-bit IEEE float audio"), (*format).Bits)
         return caps
     }

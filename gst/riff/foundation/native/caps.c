@@ -68,11 +68,19 @@ void sinty_riff_audio_positions_free(gint *positions)
 	g_free(positions);
 }
 
-GstCaps *sinty_riff_caps_audio_raw(const char *format, gint channels)
+GstCaps *sinty_riff_caps_audio_raw(const char *format, gint channels, gint rate,
+				 gint has_mask, guint64 mask)
 {
+	if (has_mask)
+		return gst_caps_new_simple("audio/x-raw", "format", G_TYPE_STRING, format,
+		                           "layout", G_TYPE_STRING, "interleaved",
+		                           "channels", G_TYPE_INT, channels,
+		                           "channel-mask", gst_bitmask_get_type(), mask,
+		                           "rate", G_TYPE_INT, rate, NULL);
 	return gst_caps_new_simple("audio/x-raw", "format", G_TYPE_STRING, format,
 	                          "layout", G_TYPE_STRING, "interleaved",
-	                          "channels", G_TYPE_INT, channels, NULL);
+	                          "channels", G_TYPE_INT, channels,
+	                          "rate", G_TYPE_INT, rate, NULL);
 }
 
 void sinty_riff_caps_audio_rate(GstCaps *caps, gint rate, gint channels)

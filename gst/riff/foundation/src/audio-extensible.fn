@@ -33,13 +33,12 @@ fn extensibleRaw(format *AudioFormat, name **u8, floating bool) *void {
         var caps = null<*void>()
         if floating {
             const media = if width == 32 { cString("F32LE") } else { cString("F64LE") }
-            caps = rawAudioCaps(media, channels)
+            caps = rawAudioCaps(media, channels, rate, 0, 0)
             nameAudioBits(name, cString("Uncompressed %d-bit IEEE float audio"), (*format).Bits)
         } else {
-            caps = rawAudioCaps(audioFormatName(rawAudioInteger(width)), channels)
+            caps = rawAudioCaps(audioFormatName(rawAudioInteger(width)), channels, rate, 0, 0)
             nameAudioBits(name, cString("Uncompressed %d-bit PCM audio"), (*format).Bits)
         }
-        setCapsInt(caps, cString("rate"), rate)
         return caps
     }
 }

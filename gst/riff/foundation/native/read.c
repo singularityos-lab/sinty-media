@@ -96,3 +96,8 @@ GstFlowReturn sinty_riff_pull(GstPad *pad, guint64 offset, guint size, struct ri
 {
 	return gst_pad_pull_range(pad, offset, size, &out->buffer);
 }
+
+gsize sinty_riff_extract8(GstBuffer *buffer, gsize offset, gpointer bytes)
+{
+	return gst_buffer_extract(buffer, offset, bytes, 8);
+}
