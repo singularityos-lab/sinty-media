@@ -1,0 +1,121 @@
+package sinty.riff
+
+extern c fn fallbackChannelMask(count i32) u64 as gst_audio_channel_get_fallback_mask
+extern c fn setChannelMask(caps *void, mask u64) void as sinty_riff_caps_mask
+extern c fn newAudioPositions(count usize) *i32 as sinty_riff_audio_positions
+extern c fn freeAudioPositions(positions *i32) void as sinty_riff_audio_positions_free
+extern c fn orderAudioPositions(positions *i32, count i32) i32
+    as gst_audio_channel_positions_to_valid_order
+extern c fn computeAudioReorder(count i32, from *const i32, to *const i32, reorder *i32) i32
+    as gst_audio_get_channel_reorder_map
+
+fn defaultAudioMask(caps *void, count i32, reorder *i32) void {
+    if count <= 1 return
+    // SAFETY: reorder, when provided, holds 18 writable positions.
+    unsafe {
+        if count <= 8 && !isNull(reorder) {
+            if count == 2 {
+                *reorder = 0
+                *(reorder + 1) = 1
+                setChannelMask(caps, fallbackChannelMask(count))
+                return
+            }
+            const orders [8][8]i32 = [
+                [0, 0, 0, 0, 0, 0, 0, 0],
+                [0, 1, 0, 0, 0, 0, 0, 0],
+                [0, 1, 2, 0, 0, 0, 0, 0],
+                [0, 1, 2, 3, 0, 0, 0, 0],
+                [0, 1, 3, 4, 2, 0, 0, 0],
+                [0, 1, 4, 5, 2, 3, 0, 0],
+                [0, 1, 4, 5, 2, 3, 6, 0],
+                [0, 1, 4, 5, 2, 3, 6, 7]
+            ]
+            const n = usize.From(count) else { panic("negative channel count") }
+            var i usize = 0
+            while i < n {
+                *(reorder + i) = orders[n - 1][i]
+                i += 1
+            }
+        }
+        setChannelMask(caps, fallbackChannelMask(count))
+    }
+}
+
+fn extensibleDefaultMask(count u16) u32 {
+    if count == 11 return 2047
+    if count == 9 return 511
+    if count == 8 return 255
+    if count == 6 return 63
+    if count == 4 return 15
+    if count == 3 return 7
+    if count == 2 return 3
+    0
+}
+
+struct ChannelLayout {
+    Positions [18]i32
+    Filled usize = 0
+    Mask u64 = 0
+}
+
+fn extensibleLayout(bits u32, count usize) ChannelLayout {
+    const positions [18]i32 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 15, 12, 14, 13, 16, 20, 17]
+    var layout = ChannelLayout {
+        Positions = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+    }
+    var remaining = bits & 262143
+    var i usize = 0
+    while remaining != 0 {
+        if (remaining & 1) != 0 {
+            if layout.Filled == count {
+                layout.Mask = 0
+                return layout
+            }
+            const position = positions[i]
+            const shift = u64.From(position) else { panic("invalid position") }
+            layout.Positions[layout.Filled] = position
+            layout.Filled += 1
+            layout.Mask = layout.Mask | (1 << shift)
+        }
+        remaining >>= 1
+        i += 1
+    }
+    layout
+}
+
+fn reorderExtensible(layout ChannelLayout, count u16, reorder *i32) bool {
+    const n = usize.From(count)
+    // SAFETY: the two owned allocations each hold n channel positions.
+    unsafe {
+        const from = newAudioPositions(n)
+        const to = newAudioPositions(n)
+        var i usize = 0
+        while i < n {
+            const position = if i < layout.Filled { layout.Positions[i] } else { -1 }
+            *(from + i) = position
+            *(to + i) = position
+            i += 1
+        }
+        const channels = i32.From(count)
+        var ok = false
+        if orderAudioPositions(to, channels) != 0 {
+            ok = computeAudioReorder(channels, from, to, reorder) != 0
+        }
+        freeAudioPositions(to)
+        freeAudioPositions(from)
+        return ok
+    }
+}
+
+fn setExtensibleMask(caps *void, count u16, bits u32, reorder *i32) bool {
+    if count == 0 return false
+    const layout = extensibleLayout(bits, usize.From(count))
+    // SAFETY: the returned mask is applied to the caller's caps.
+    unsafe {
+        if layout.Mask != 0 && !isNull(reorder) {
+            if !reorderExtensible(layout, count, reorder) return false
+        }
+        setChannelMask(caps, layout.Mask)
+    }
+    true
+}

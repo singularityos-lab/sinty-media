@@ -55,15 +55,15 @@ extern c fn stringDuplicate(text *const u8) *u8 as g_strdup
 extern c fn zeroAllocate(size usize) *u8 as g_malloc0
 extern c fn wrappedBuffer(data *u8, size usize) *void as gst_buffer_new_wrapped
 
-fn namedVideo(name **u8, label *const u8, text *const u8) *void {
+fn namedCaps(name **u8, label *const u8, text *const u8) *void {
     // SAFETY: labels and caps descriptions are static C strings.
     unsafe {
-        setVideoName(name, label)
+        setCapsName(name, label)
         return parseCaps(text)
     }
 }
 
-fn setVideoName(name **u8, label *const u8) void {
+fn setCapsName(name **u8, label *const u8) void {
     // SAFETY: name is optional and receives its own copy of the label.
     unsafe { if !isNull(name) { *name = stringDuplicate(label) } }
 }
@@ -84,19 +84,19 @@ fn bitmapCaps(bits i32, format *const VideoFormat, name **u8) *void {
     // SAFETY: non-null format points to the caller's video header.
     unsafe {
         if isNull(format) {
-            return namedVideo(name, cString("Palettized 8-bit RGB"),
+            return namedCaps(name, cString("Palettized 8-bit RGB"),
                 cString("video/x-raw, format=(string){ RGB8P, BGR, BGRx }"))
         }
         if bits == 24 {
-            setVideoName(name, cString("24-bit RGB"))
+            setCapsName(name, cString("24-bit RGB"))
             return newRawVideo(cString("BGR"))
         }
         if bits == 32 {
-            setVideoName(name, cString("32-bit RGB"))
+            setCapsName(name, cString("32-bit RGB"))
             return newRawVideo(cString("BGRx"))
         }
         if bits == 0 || bits == 8 {
-            setVideoName(name, cString("Palettized 8-bit RGB"))
+            setCapsName(name, cString("Palettized 8-bit RGB"))
             return newRawVideo(cString("RGB8P"))
         }
         return null<*void>()
@@ -118,13 +118,13 @@ fn paletteVideo(codec u32, format *const VideoFormat, bits i32, name **u8) *void
             return bitmapCaps(bits, format, name)
         }
         if isVideoCode(codec, cString("MSVCmsvcCRAMcramWHAMwham"), 6) {
-            const caps = namedVideo(name, cString("MS video v1"),
+            const caps = namedCaps(name, cString("MS video v1"),
                 cString("video/x-msvideocodec, msvideoversion=(int)1"))
             if hasFormat { setCapsInt(caps, cString("bpp"), bits) }
             return caps
         }
         if codec == 1 || codec == 2 || isVideoCode(codec, cString("RLE mrle"), 2) {
-            const caps = namedVideo(name, cString("Microsoft RLE"),
+            const caps = namedCaps(name, cString("Microsoft RLE"),
                 cString("video/x-rle, layout=(string)microsoft"))
             if hasFormat {
                 setCapsInt(caps, cString("depth"), bits)
@@ -142,30 +142,30 @@ fn specialVideo(codec u32, bits i32, hasFormat bool, name **u8) *void {
     unsafe {
         if isVideoCode(codec, cString("HFYU"), 1) {
             const caps = simpleCaps(cString("video/x-huffyuv"))
-            setVideoName(name, cString("Huffman Lossless Codec"))
+            setCapsName(name, cString("Huffman Lossless Codec"))
             if hasFormat { setCapsInt(caps, cString("bpp"), bits) }
             return caps
         }
         if isVideoCode(codec, cString("FFVH"), 1) {
             const caps = simpleCaps(cString("video/x-ffvhuff"))
-            setVideoName(name, cString("FFmpeg Huffman YUV variant"))
+            setCapsName(name, cString("FFmpeg Huffman YUV variant"))
             if hasFormat { setCapsInt(caps, cString("bpp"), bits) }
             return caps
         }
         if isVideoCode(codec, cString("TSCCtscc"), 2) {
             const caps = simpleCaps(cString("video/x-camtasia"))
-            setVideoName(name, cString("TechSmith Camtasia"))
+            setCapsName(name, cString("TechSmith Camtasia"))
             videoDepth(caps, bits, hasFormat)
             return caps
         }
         if isVideoCode(codec, cString("CSCD"), 1) {
             const caps = simpleCaps(cString("video/x-camstudio"))
-            setVideoName(name, cString("Camstudio"))
+            setCapsName(name, cString("Camstudio"))
             videoDepth(caps, bits, hasFormat)
             return caps
         }
         if isVideoCode(codec, cString("VMnc"), 1) {
-            const caps = namedVideo(name, cString("VMWare NC Video"),
+            const caps = namedCaps(name, cString("VMWare NC Video"),
                 cString("video/x-vmnc, version=(int)1"))
             if bits != 0 { setCapsInt(caps, cString("bpp"), bits) }
             return caps

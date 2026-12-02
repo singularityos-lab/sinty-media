@@ -15,7 +15,7 @@ extern c fn CreateIavsCaps(
     // SAFETY: the tag group and caps description are static strings.
     unsafe {
         if !isVideoCode(codec, cString("DVSDdvsd"), 2) return null<*void>()
-        return namedVideo(name, cString("Generic DV"),
+        return namedCaps(name, cString("Generic DV"),
             cString("video/x-dv, systemstream=(boolean)true"))
     }
 }

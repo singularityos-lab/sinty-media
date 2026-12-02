@@ -2,7 +2,7 @@ const std = @import("std");
 
 const Lib = struct {
     name: []const u8,
-    root: []const u8,
+    root: ?[]const u8,
     system: []const []const u8,
     deps: []const []const u8,
     dest: ?[]const u8 = null,
@@ -16,7 +16,7 @@ const libs = [_]Lib{
     .{ .name = "gstapp-1.0", .root = "gst/app.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0" }, .deps = &.{} },
     .{ .name = "gstcontroller-1.0", .root = "gst/controller.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "m" }, .deps = &.{} },
     .{ .name = "gstnet-1.0", .root = "gst/net.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gio-2.0", "gstreamer-1.0" }, .deps = &.{} },
-    .{ .name = "gstriff-1.0", .root = "gst/riff.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-audio-1.0", "gstreamer-tag-1.0" }, .deps = &.{} },
+    .{ .name = "gstriff-1.0", .root = null, .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-audio-1.0", "gstreamer-tag-1.0" }, .deps = &.{} },
     .{ .name = "gstrtp-1.0", .root = "gst/rtp.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0" }, .deps = &.{} },
     .{ .name = "gstsdp-1.0", .root = "gst/sdp.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gio-2.0", "gstreamer-1.0", "gstreamer-rtp-1.0", "gstreamer-pbutils-1.0" }, .deps = &.{} },
     .{ .name = "gstrtsp-1.0", .root = "gst/rtsp.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gio-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-sdp-1.0" }, .deps = &.{} },
@@ -45,9 +45,9 @@ fn pkgVarOf(b: *std.Build, pkg: []const u8, name: []const u8, fallback: []const 
     return if (v.len == 0) fallback else v;
 }
 
-fn gstModule(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, system: []const []const u8) *std.Build.Module {
+fn gstModule(b: *std.Build, root: ?[]const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, system: []const []const u8) *std.Build.Module {
     const mod = b.createModule(.{
-        .root_source_file = b.path(root),
+        .root_source_file = if (root) |source| b.path(source) else null,
         .target = target,
         .optimize = optimize,
         .pic = true,
@@ -145,9 +145,10 @@ pub fn build(b: *std.Build) void {
     else
         nativeTarget(b, riff_build, target);
     const riff_inputs = [_][]const u8{
-        "Makefile",      "foundation.package", "foundation.lock", "src/audio-template.fn",
-        "src/chunk.fn",  "src/common.fn",      "src/dv.fn",       "src/headers.fn",
-        "src/info.fn",   "src/video.fn",       "src/video-codecs.fn",
+        "Makefile",                "foundation.package",      "foundation.lock",  "src/audio.fn",
+        "src/audio-codecs.fn",     "src/audio-extensible.fn",  "src/audio-layout.fn", "src/audio-template.fn",
+        "src/chunk.fn",            "src/common.fn",            "src/dv.fn",         "src/headers.fn",
+        "src/info.fn",             "src/video.fn",             "src/video-codecs.fn",
     };
     for (riff_inputs) |file| riff_build.addFileInput(b.path(b.pathJoin(&.{ riff_path, file })));
     riff_build.addFileInput(b.path("tools/foundation-cc.sh"));
@@ -156,7 +157,7 @@ pub fn build(b: *std.Build) void {
 
     for (libs) |l| {
         const root = gstModule(b, l.root, target, optimize, l.system);
-        root.addOptions("config", config);
+        if (l.root != null) root.addOptions("config", config);
         if (target.result.cpu.arch == .aarch64) {
             for (va_shims) |name| {
                 if (std.mem.eql(u8, name, l.name)) root.addCSourceFile(.{ .file = b.path(b.fmt("gst/va/{s}.c", .{name})) });
@@ -196,6 +197,7 @@ pub fn build(b: *std.Build) void {
             lib.setVersionScript(b.path(riff_path ++ "/native/exports.map"));
             b.step("riff", "build the GStreamer RIFF library").dependOn(&inst.step);
         }
+        if (l.root == null) continue;
         const tm = gstModule(b, l.root, target, optimize, l.system);
         tm.addOptions("config", config);
         if (fft) {

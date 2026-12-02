@@ -1,0 +1,140 @@
+package sinty.riff
+
+struct AudioGuid {
+    Mask u32
+    First u32
+    Second u32
+    Third u32
+    Fourth u32
+}
+
+fn readAudioGuid(data *const u8) AudioGuid {
+    // SAFETY: data points to a validated 22-byte WAVEFORMATEXTENSIBLE prefix.
+    unsafe {
+        return AudioGuid {
+            Mask = readWord(data + 2)
+            First = readWord(data + 6)
+            Second = readWord(data + 10)
+            Third = readWord(data + 14)
+            Fourth = readWord(data + 18)
+        }
+    }
+}
+
+fn extensibleRaw(format *AudioFormat, name **u8, floating bool) *void {
+    // SAFETY: the optional header and the name are borrowed for the query.
+    unsafe {
+        if isNull(format) return null<*void>()
+        const channels = i32.From((*format).Channels)
+        const align = i32.From((*format).Alignment)
+        const rate = (*format).Rate
+        if align == 0 || channels == 0 || rate == 0 return null<*void>()
+        const width = align * 8 / channels
+        var caps = null<*void>()
+        if floating {
+            const media = if width == 32 { cString("F32LE") } else { cString("F64LE") }
+            caps = rawAudioCaps(media, channels)
+            nameAudioBits(name, cString("Uncompressed %d-bit IEEE float audio"), (*format).Bits)
+        } else {
+            caps = rawAudioCaps(audioFormatName(rawAudioInteger(width)), channels)
+            nameAudioBits(name, cString("Uncompressed %d-bit PCM audio"), (*format).Bits)
+        }
+        setCapsInt(caps, cString("rate"), rate)
+        return caps
+    }
+}
+
+fn isWaveGuid(guid AudioGuid) bool {
+    guid.Second == 1048576 && guid.Third == 2852126848 && guid.Fourth == 1905997824
+}
+
+fn isOggGuid(guid AudioGuid) bool {
+    guid.First == 1805941094 && guid.Second == 1098399619 &&
+        guid.Third == 4026557846 && guid.Fourth == 3851575999
+}
+
+fn createExtensible(
+    guid AudioGuid,
+    format *AudioFormat,
+    extra *void,
+    privateData *void,
+    name **u8,
+    reorder *i32
+) *void {
+    // SAFETY: non-null output fields belong to the caller.
+    unsafe {
+        if !isWaveGuid(guid) {
+            if isOggGuid(guid) {
+                return describedAudio(cString("application/x-ogg-avi"), name, cString("Ogg-AVI"))
+            }
+            return null<*void>()
+        }
+        return match RiffFourCC.Code(guid.First) {
+            Code(1): extensibleRaw(format, name, false)
+            Code(3): extensibleRaw(format, name, true)
+            Code(6): audioLaw(format, name, false, true)
+            Code(7): audioLaw(format, name, true, true)
+            Code(146): describedAudio(cString("audio/x-ac3"), name,
+                cString("wavext AC-3 SPDIF audio"))
+            Code(value): {
+                const code = wrapAudioAlign(u64.From(value))
+                if code == 65534 return null<*void>()
+                const parsed = CreateAudioCaps(code, null<*void>(), format, extra,
+                    privateData, name, reorder)
+                if !isNull(parsed) && !isNull(name) {
+                    *name = prefixAudioName(cString("wavext "), *name)
+                }
+                parsed
+            }
+        }
+    }
+}
+
+fn amendExtensibleMask(caps *void, format *AudioFormat, mask u32, reorder *i32) *void {
+    // SAFETY: caps is owned and format, if present, is borrowed.
+    unsafe {
+        if isNull(format) return caps
+        const channels = (*format).Channels
+        const selected = if mask == 0 && channels > 1 { extensibleDefaultMask(channels) }
+            else { mask }
+        if selected != 0 || channels > 1 {
+            if !setExtensibleMask(caps, channels, selected, reorder) {
+                releaseCaps(caps)
+                return null<*void>()
+            }
+        }
+        return caps
+    }
+}
+
+fn extensibleAudio(
+    format *AudioFormat,
+    extra *void,
+    privateData *void,
+    name **u8,
+    reorder *i32
+) *void {
+    // SAFETY: extra is borrowed and its map is used only while extracting the GUID.
+    unsafe {
+        if isNull(extra) return null<*void>()
+        var map = blankMap()
+        if bufferSize(extra) < 22 || mapBuffer(extra, &map) == 0 return null<*void>()
+        if map.Size < 22 {
+            unmapBuffer(extra, &map)
+            return null<*void>()
+        }
+        const guid = readAudioGuid(map.Data)
+        unmapBuffer(extra, &map)
+        const caps = createExtensible(guid, format, extra, privateData, name, reorder)
+        if isNull(caps) return caps
+        if isWaveGuid(guid) && guid.First != 1 && guid.First != 3 && guid.First != 6 &&
+            guid.First != 7 && guid.First != 146 {
+            return caps
+        }
+        const info = AudioCaps {
+            Caps = amendExtensibleMask(caps, format, guid.Mask, reorder)
+            RateAndChannels = false
+        }
+        return finishAudioCaps(info, format, extra, privateData)
+    }
+}

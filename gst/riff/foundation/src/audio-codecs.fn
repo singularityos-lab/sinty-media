@@ -1,0 +1,226 @@
+package sinty.riff
+
+enum AudioProfile {
+    Unknown
+    Pcm
+    Adpcm
+    Float
+    ALaw
+    Wms
+    MuLaw
+    Dvi
+    G722
+    G726
+    TrueSpeech
+    Gsm
+    Mpeg2
+    Mpeg3
+    Amr
+    AmrWide
+    Ac3
+    Dts
+    Atrac3
+    Siren
+    Dk4
+    Dk3
+    ImaWav
+    Vorbis
+    Aac
+    Wma
+    Voxware
+}
+
+extern c fn newAudioInt(media *const u8, key *const u8, value i32) *void
+    as sinty_riff_caps_new_int
+extern c fn newAudioMpeg(version i32, layer i32) *void as sinty_riff_caps_mpeg
+
+fn audioProfile(codec u16) AudioProfile {
+    match RiffFourCC.Code(u32.From(codec)) {
+        Code(1): AudioProfile.Pcm
+        Code(2): AudioProfile.Adpcm
+        Code(3): AudioProfile.Float
+        Code(6): AudioProfile.ALaw
+        Code(10): AudioProfile.Wms
+        Code(7): AudioProfile.MuLaw
+        Code(17): AudioProfile.Dvi
+        Code(655): AudioProfile.G722
+        Code(69): AudioProfile.G726
+        Code(34): AudioProfile.TrueSpeech
+        Code(49): AudioProfile.Gsm
+        Code(50): AudioProfile.Gsm
+        Code(80): AudioProfile.Mpeg2
+        Code(85): AudioProfile.Mpeg3
+        Code(87): AudioProfile.Amr
+        Code(88): AudioProfile.AmrWide
+        Code(8192): AudioProfile.Ac3
+        Code(8193): AudioProfile.Dts
+        Code(624): AudioProfile.Atrac3
+        Code(654): AudioProfile.Siren
+        Code(97): AudioProfile.Dk4
+        Code(98): AudioProfile.Dk3
+        Code(105): AudioProfile.ImaWav
+        Code(26447): AudioProfile.Vorbis
+        Code(26448): AudioProfile.Vorbis
+        Code(26449): AudioProfile.Vorbis
+        Code(26479): AudioProfile.Vorbis
+        Code(26480): AudioProfile.Vorbis
+        Code(26481): AudioProfile.Vorbis
+        Code(255): AudioProfile.Aac
+        Code(16707): AudioProfile.Aac
+        Code(28781): AudioProfile.Aac
+        Code(352): AudioProfile.Wma
+        Code(353): AudioProfile.Wma
+        Code(354): AudioProfile.Wma
+        Code(355): AudioProfile.Wma
+        Code(112): AudioProfile.Voxware
+        Code(113): AudioProfile.Voxware
+        Code(114): AudioProfile.Voxware
+        Code(115): AudioProfile.Voxware
+        Code(116): AudioProfile.Voxware
+        Code(117): AudioProfile.Voxware
+        Code(118): AudioProfile.Voxware
+        Code(119): AudioProfile.Voxware
+        Code(120): AudioProfile.Voxware
+        Code(121): AudioProfile.Voxware
+        Code(129): AudioProfile.Voxware
+        _: AudioProfile.Unknown
+    }
+}
+
+fn describedAudio(media *const u8, name **u8, label *const u8) *void {
+    // SAFETY: media and label are static C strings.
+    unsafe {
+        setCapsName(name, label)
+        return simpleCaps(media)
+    }
+}
+
+fn audioAdpcm(format *AudioFormat, name **u8, microsoft bool) AudioCaps {
+    // SAFETY: format is an optional header and the caps descriptions are static strings.
+    unsafe {
+        if microsoft {
+            adpcmAudioRate(format, 7, 2, 2)
+            return AudioCaps {
+                Caps = namedCaps(name, cString("ADPCM audio"),
+                    cString("audio/x-adpcm, layout=(string)microsoft"))
+                BlockAlignment = true
+            }
+        }
+        adpcmAudioRate(format, 4, 2, 1)
+        return AudioCaps {
+            Caps = namedCaps(name, cString("DVI ADPCM audio"),
+                cString("audio/x-adpcm, layout=(string)dvi"))
+            BlockAlignment = true
+        }
+    }
+}
+
+fn audioLaw(format *AudioFormat, name **u8, mu bool, extensible bool) *void {
+    fixLawAudio(format, extensible)
+    // SAFETY: the media and name are static strings.
+    unsafe {
+        if mu return describedAudio(cString("audio/x-mulaw"), name, cString("Mu-law audio"))
+        return describedAudio(cString("audio/x-alaw"), name, cString("A-law audio"))
+    }
+}
+
+fn audioWms(format *AudioFormat, name **u8) AudioCaps {
+    // SAFETY: the optional header is borrowed and caps are owned by the result.
+    unsafe {
+        const caps = describedAudio(cString("audio/x-wms"), name,
+            cString("Windows Media Audio Speech"))
+        addAudioBitrate(caps, format)
+        if !isNull(format) {
+            const bits = i32.From((*format).Bits)
+            setCapsInt(caps, cString("width"), bits)
+            setCapsInt(caps, cString("depth"), bits)
+        }
+        return AudioCaps { Caps = caps BlockAlignment = true }
+    }
+}
+
+fn audioWma(codec u16, format *AudioFormat, name **u8) AudioCaps {
+    // SAFETY: the optional header and name destination belong to the caller.
+    unsafe {
+        const version = i32.From(codec) - 351
+        const caps = newAudioInt(cString("audio/x-wma"), cString("wmaversion"), version)
+        if !isNull(name) {
+            *name = if version == 4 { stringDuplicate(cString("WMA Lossless")) }
+                else { numberedAudioName(cString("WMA Version %d"), version + 6) }
+        }
+        addAudioBitrate(caps, format)
+        if !isNull(format) { setCapsInt(caps, cString("depth"), i32.From((*format).Bits)) }
+        return AudioCaps { Caps = caps BlockAlignment = true }
+    }
+}
+
+fn audioG726(format *AudioFormat, name **u8) AudioCaps {
+    // SAFETY: caps owns the copied media fields.
+    unsafe {
+        const bitrate = wavG726Bitrate(format)
+        const caps = namedCaps(name, cString("G726 ADPCM audio"),
+            cString("audio/x-adpcm, layout=(string)g726"))
+        if bitrate > 0 { setCapsInt(caps, cString("bitrate"), bitrate) }
+        return AudioCaps { Caps = caps BlockAlignment = true }
+    }
+}
+
+fn mpegAudio(name **u8, label *const u8, version i32, layer i32) AudioCaps {
+    // SAFETY: the name is optional and receives a copy of the static label.
+    unsafe {
+        setCapsName(name, label)
+        return AudioCaps { Caps = newAudioMpeg(version, layer) }
+    }
+}
+
+fn identifiedAudio(codec u16, format *AudioFormat, name **u8, reorder *i32) AudioCaps {
+    // SAFETY: non-null output fields belong to the caller.
+    unsafe {
+        return match audioProfile(codec) {
+            Pcm: AudioCaps { Caps = pcmAudio(format, name, reorder) }
+            Float: AudioCaps { Caps = floatAudio(format, name, reorder) }
+            Adpcm: audioAdpcm(format, name, true)
+            Dvi: audioAdpcm(format, name, false)
+            ALaw: AudioCaps { Caps = audioLaw(format, name, false, false) }
+            MuLaw: AudioCaps { Caps = audioLaw(format, name, true, false) }
+            Wms: audioWms(format, name)
+            G726: audioG726(format, name)
+            Wma: audioWma(codec, format, name)
+            G722: AudioCaps { Caps = describedAudio(cString("audio/G722"), name,
+                cString("G722 audio")) }
+            TrueSpeech: AudioCaps { Caps = describedAudio(cString("audio/x-truespeech"), name,
+                cString("DSP Group TrueSpeech")) }
+            Gsm: AudioCaps { Caps = describedAudio(cString("audio/ms-gsm"), name,
+                cString("MS GSM audio")) }
+            Mpeg2: mpegAudio(name, cString("MPEG-1 layer 2"), 1, 2)
+            Mpeg3: mpegAudio(name, cString("MPEG-1 layer 3"), 1, 3)
+            Amr: AudioCaps { Caps = describedAudio(cString("audio/AMR"), name,
+                cString("AMR Narrow Band (NB)")) }
+            AmrWide: AudioCaps { Caps = describedAudio(cString("audio/AMR-WB"), name,
+                cString("AMR Wide Band (WB)")) }
+            Vorbis: AudioCaps { Caps = describedAudio(cString("audio/x-vorbis"), name,
+                cString("Vorbis")) }
+            Ac3: AudioCaps { Caps = describedAudio(cString("audio/x-ac3"), name,
+                cString("AC-3 audio")) }
+            Dts: AudioCaps { Caps = describedAudio(cString("audio/x-dts"), name,
+                cString("DTS audio")) RateAndChannels = false }
+            Aac: mpegAudio(name, cString("MPEG-4 AAC audio"), 4, 0)
+            Atrac3: AudioCaps { Caps = describedAudio(cString("audio/x-vnd.sony.atrac3"), name,
+                cString("Sony ATRAC3")) }
+            Siren: AudioCaps { Caps = describedAudio(cString("audio/x-siren"), name,
+                cString("Siren7")) RateAndChannels = false }
+            Dk4: AudioCaps { Caps = namedCaps(name, cString("IMA/DK4 ADPCM"),
+                cString("audio/x-adpcm, layout=(string)dk4")) }
+            Dk3: AudioCaps { Caps = namedCaps(name, cString("IMA/DK3 ADPCM"),
+                cString("audio/x-adpcm, layout=(string)dk3")) }
+            ImaWav: AudioCaps { Caps = namedCaps(name, cString("IMA/WAV ADPCM"),
+                cString("audio/x-adpcm, layout=(string)dvi")) }
+            Voxware: {
+                const caps = describedAudio(cString("audio/x-voxware"), name, cString("Voxware"))
+                setCapsInt(caps, cString("voxwaretype"), i32.From(codec))
+                AudioCaps { Caps = caps }
+            }
+            Unknown: AudioCaps { Caps = null<*void>() }
+        }
+    }
+}
