@@ -20,9 +20,9 @@ gint sinty_net_wait_client_socket(GSocket *socket, gint64 micros, GCancellable *
 	return failure->value->code == G_IO_ERROR_TIMED_OUT ? 0 : -2;
 }
 
-gint sinty_net_client_dscp(const gint *dscp)
+gint sinty_net_client_atomic(const gint *value)
 {
-	return g_atomic_int_get(dscp);
+	return g_atomic_int_get(value);
 }
 
 typedef struct {
@@ -95,4 +95,26 @@ void sinty_net_publish_client_stats(GstObject *clock, GList *busses, const Clien
 	for (GList *bus = busses; bus; bus = bus->next)
 		gst_bus_post(bus->data, gst_message_ref(message));
 	gst_message_unref(message);
+}
+
+GList *sinty_net_resolve_client_address(GResolver *resolver, const char *address,
+				      ReceiveFailure *failure)
+{
+	return g_resolver_lookup_by_name(resolver, address, NULL, &failure->value);
+}
+
+gpointer sinty_net_first_client_address(const GList *addresses)
+{
+	return addresses->data;
+}
+
+GInetAddress *sinty_net_any_client_address(GSocket *socket)
+{
+	return g_inet_address_new_any(g_socket_get_family(socket));
+}
+
+GThread *sinty_net_launch_client(const char *name, GThreadFunc worker, gpointer clock,
+				ReceiveFailure *failure)
+{
+	return g_thread_try_new(name, worker, clock, &failure->value);
 }

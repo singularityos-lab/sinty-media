@@ -120,17 +120,8 @@ fn internalInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
 
 fn internalFinalize(o: [*c]c.GObject) callconv(.c) void {
     const s: *Internal = @ptrCast(@alignCast(o));
-    if (s.thread != null) internalStop(s);
-    c.g_free(s.address);
-    s.address = null;
-    if (s.servaddr) |a| c.g_object_unref(a);
-    s.servaddr = null;
-    if (s.socket) |sock| {
-        if (c.g_socket_close(sock, null) == 0) logErr(s, "gst_net_client_internal_clock_finalize", 258, "Failed to close socket", .{});
-        c.g_object_unref(sock);
-        s.socket = null;
-    }
-    if (s.busses != null) c.g_log(basic.DOMAIN, c.G_LOG_LEVEL_WARNING, "%s:%d:%s: runtime check failed: (%s)", FILE, @as(c_int, 263), "gst_net_client_internal_clock_finalize", "self->busses == NULL");
+    const lifecycle = clientLifecycle(s);
+    sinty_net_finish_client(&lifecycle);
     internal_parent.?.finalize.?(o);
 }
 
@@ -151,7 +142,7 @@ fn internalSet(o: [*c]c.GObject, id: c.guint, v: [*c]const c.GValue, spec: [*c]c
         },
         8 => {
             lock(s);
-            s.is_ntp = c.g_value_get_boolean(v);
+            @atomicStore(c.gboolean, &s.is_ntp, c.g_value_get_boolean(v), .seq_cst);
             unlock(s);
         },
         else => warnInvalid(o, id, spec, 295),
@@ -167,7 +158,7 @@ fn internalGet(o: [*c]c.GObject, id: c.guint, v: [*c]c.GValue, spec: [*c]c.GPara
             unlock(s);
         },
         2 => c.g_value_set_int(v, s.port),
-        8 => c.g_value_set_boolean(v, s.is_ntp),
+        8 => c.g_value_set_boolean(v, @atomicLoad(c.gboolean, &s.is_ntp, .seq_cst)),
         else => warnInvalid(o, id, spec, 319),
     }
 }
@@ -175,7 +166,8 @@ fn internalGet(o: [*c]c.GObject, id: c.guint, v: [*c]c.GValue, spec: [*c]c.GPara
 fn internalConstructed(o: [*c]c.GObject) callconv(.c) void {
     const s: *Internal = @ptrCast(@alignCast(o));
     internal_parent.?.constructed.?(o);
-    if (!internalStart(s)) {
+    const lifecycle = clientLifecycle(s);
+    if (sinty_net_start_client(&lifecycle) == 0) {
         c.g_log(basic.DOMAIN, c.G_LOG_LEVEL_WARNING, "failed to start clock '%s'", obj(s).name);
         s.marked_corrupted = 1;
     }
@@ -209,7 +201,7 @@ const ClientWire = extern struct {
     socket: ?*c.GSocket,
     destination: ?*c.GSocketAddress,
     cancel: ?*c.GCancellable,
-    ntp: c.gboolean,
+    ntp: *const c.gboolean,
     dscp: *const c.gint,
     expiration: *u64,
     min_interval: *u64,
@@ -251,7 +243,7 @@ fn internalThread(data: c.gpointer) callconv(.c) c.gpointer {
         .socket = s.socket,
         .destination = s.servaddr,
         .cancel = s.cancel,
-        .ntp = s.is_ntp,
+        .ntp = &s.is_ntp,
         .dscp = &s.qos_dscp,
         .expiration = &s.timeout_expiration,
         .min_interval = &s.minimum_update_interval,
@@ -263,86 +255,51 @@ fn internalThread(data: c.gpointer) callconv(.c) c.gpointer {
     return null;
 }
 
-fn internalStart(s: *Internal) bool {
-    const F = "gst_net_client_internal_clock_start";
-    if (!basic.that(s.address != null, F, "self->address != NULL")) return false;
-    if (!basic.that(s.servaddr == null, F, "self->servaddr == NULL")) return false;
-    var err: [*c]c.GError = null;
-    var inet = c.g_inet_address_new_from_string(s.address);
-    if (inet == null) {
-        const resolver = c.g_resolver_get_default();
-        const results = c.g_resolver_lookup_by_name(resolver, s.address, null, &err);
-        if (results == null) {
-            logErr(s, F, 949, "resolving '%s' failed: %s", .{ s.address, err.*.message });
-            c.g_clear_error(&err);
-            c.g_object_unref(resolver);
-            return false;
-        }
-        inet = @ptrCast(@alignCast(c.g_object_ref(results.*.data)));
-        c.g_resolver_free_addresses(results);
-        c.g_object_unref(resolver);
-    }
-    const family = c.g_inet_address_get_family(inet);
-    const servaddr = c.g_inet_socket_address_new(inet, @intCast(s.port));
-    c.g_object_unref(inet);
-    const sock = c.g_socket_new(family, c.G_SOCKET_TYPE_DATAGRAM, c.G_SOCKET_PROTOCOL_UDP, &err);
-    if (sock == null) {
-        logErr(s, F, 926, "socket_new() failed: %s", .{err.*.message});
-        c.g_error_free(err);
-        c.g_object_unref(servaddr);
-        return false;
-    }
-    const any = c.g_inet_address_new_any(family);
-    const anyaddr = c.g_inet_socket_address_new(any, 0);
-    _ = c.g_socket_bind(sock, anyaddr, 1, &err);
-    c.g_object_unref(anyaddr);
-    c.g_object_unref(any);
-    if (err != null) {
-        logErr(s, F, 933, "bind failed: %s", .{err.*.message});
-        c.g_error_free(err);
-        c.g_object_unref(sock);
-        c.g_object_unref(servaddr);
-        return false;
-    }
-    const mine = c.g_socket_get_local_address(sock, &err);
-    if (mine == null) {
-        logErr(s, F, 941, "get_local_address() failed: %s", .{err.*.message});
-        c.g_error_free(err);
-        c.g_object_unref(sock);
-        c.g_object_unref(servaddr);
-        return false;
-    }
-    c.g_object_unref(mine);
-    s.cancel = c.g_cancellable_new();
-    var dummy: c.GPollFD = undefined;
-    s.made_cancel_fd = c.g_cancellable_make_pollfd(s.cancel, &dummy);
-    s.socket = sock;
-    s.servaddr = servaddr;
-    s.thread = c.g_thread_try_new("GstNetClientInternalClock", internalThread, s, &err);
-    if (err != null) {
-        logErr(s, F, 957, "could not create thread: %s", .{err.*.message});
-        c.g_object_unref(s.servaddr);
-        s.servaddr = null;
-        c.g_object_unref(s.socket);
-        s.socket = null;
-        c.g_error_free(err);
-        return false;
-    }
-    return true;
+const ClientLifecycle = extern struct {
+    clock: *Internal,
+    address: *[*c]u8,
+    port: c.gint,
+    destination: *?*c.GSocketAddress,
+    socket: *?*c.GSocket,
+    cancel: *?*c.GCancellable,
+    cancel_fd: *c.gboolean,
+    thread: *?*c.GThread,
+    busses: *[*c]c.GList,
+    worker: *const fn (c.gpointer) callconv(.c) c.gpointer,
+    report: *const fn (*Internal, c.gint, [*c]const u8) callconv(.c) void,
+};
+
+extern fn sinty_net_start_client(*const ClientLifecycle) c.gboolean;
+extern fn sinty_net_finish_client(*const ClientLifecycle) void;
+
+fn clientLifecycle(s: *Internal) ClientLifecycle {
+    return .{
+        .clock = s,
+        .address = &s.address,
+        .port = s.port,
+        .destination = &s.servaddr,
+        .socket = &s.socket,
+        .cancel = &s.cancel,
+        .cancel_fd = &s.made_cancel_fd,
+        .thread = &s.thread,
+        .busses = &s.busses,
+        .worker = internalThread,
+        .report = lifecycleDiagnostic,
+    };
 }
 
-fn internalStop(s: *Internal) void {
-    if (s.thread == null) return;
-    c.g_cancellable_cancel(s.cancel);
-    _ = c.g_thread_join(s.thread);
-    s.thread = null;
-    if (s.made_cancel_fd != 0) c.g_cancellable_release_fd(s.cancel);
-    c.g_object_unref(s.cancel);
-    s.cancel = null;
-    c.g_object_unref(s.servaddr);
-    s.servaddr = null;
-    c.g_object_unref(s.socket);
-    s.socket = null;
+fn lifecycleDiagnostic(s: *Internal, line: c.gint, detail: [*c]const u8) callconv(.c) void {
+    const start = "gst_net_client_internal_clock_start";
+    switch (line) {
+        926 => logErr(s, start, 926, "socket_new() failed: %s", .{detail}),
+        933 => logErr(s, start, 933, "bind failed: %s", .{detail}),
+        941 => logErr(s, start, 941, "get_local_address() failed: %s", .{detail}),
+        949 => logErr(s, start, 949, "resolving '%s' failed: %s", .{ s.address, detail }),
+        957 => logErr(s, start, 957, "could not create thread: %s", .{detail}),
+        258 => logErr(s, "gst_net_client_internal_clock_finalize", 258, "Failed to close socket", .{}),
+        263 => c.g_log(basic.DOMAIN, c.G_LOG_LEVEL_WARNING, "%s:%d:%s: runtime check failed: (%s)", FILE, line, "gst_net_client_internal_clock_finalize", "self->busses == NULL"),
+        else => unreachable,
+    }
 }
 
 fn internalClassInit(k: c.gpointer, _: c.gpointer) callconv(.c) void {

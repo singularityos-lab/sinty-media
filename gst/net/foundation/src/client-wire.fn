@@ -5,7 +5,7 @@ struct ClientWire {
     Socket *void
     Destination *void
     Cancel *void
-    Ntp i32
+    Ntp *const i32
     Dscp *const i32
     Expiration *u64
     MinInterval *u64
@@ -26,7 +26,7 @@ extern c fn waitClientSocket(
     &failure ReceiveFailure
 ) i32 as sinty_net_wait_client_socket
 extern c fn clientErrorSlot(&failure ReceiveFailure) **void as sinty_net_client_error_slot
-extern c fn clientDscp(dscp *const i32) i32 as sinty_net_client_dscp
+extern c fn clientAtomic(value *const i32) i32 as sinty_net_client_atomic
 extern c fn matchesError(error *void, domain u32, code i32) i32 as g_error_matches
 
 fn clientWrapSum(left u64, right u64) u64 {
@@ -56,7 +56,7 @@ fn sendClientRequest(wire *const ClientWire) void {
     unsafe {
         const state = *wire
         const time = internalClockTime(state.Clock)
-        if state.Ntp != 0 {
+        if clientAtomic(state.Ntp) != 0 {
             var packet = NtpPacket { Transmit = time }
             const data = SerializeNtp(&packet)
             discard SendBytes(state.Socket, state.Destination, data, 48, null<**void>())
@@ -148,7 +148,7 @@ fn clientOnTimeout(wire *const ClientWire, current i32) i32 {
     // SAFETY: the bridge supplies the live atomic DSCP slot.
     unsafe {
         const state = *wire
-        const want = clientDscp(state.Dscp)
+        const want = clientAtomic(state.Dscp)
         var applied = current
         if current != want && SetSocketTos(state.Socket, want) != 0 { applied = want }
         sendClientRequest(wire)
@@ -162,7 +162,7 @@ fn receiveClientReply(wire *const ClientWire, &buffer [u8]) bool {
     unsafe {
         const state = *wire
         const local = internalClockTime(state.Clock)
-        if state.Ntp != 0 return receiveClientNtp(wire, local, &buffer)
+        if clientAtomic(state.Ntp) != 0 return receiveClientNtp(wire, local, &buffer)
         receiveClientGst(wire, local)
         return true
     }

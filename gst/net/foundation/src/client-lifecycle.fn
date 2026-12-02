@@ -1,0 +1,210 @@
+package sinty.net
+
+struct ClientLifecycle {
+    Clock *void
+    Address **u8
+    Port i32
+    Destination **void
+    Socket **void
+    Cancel **void
+    CancelFd *i32
+    Thread **void
+    Busses **void
+    Worker extern c fn(*void) *void
+    Report extern c fn(*void, i32, *const u8) void
+}
+
+extern c fn clientResolver() *void as g_resolver_get_default
+extern c fn resolveClientAddress(resolver *void, address *const u8, &failure ReceiveFailure)
+    *void as sinty_net_resolve_client_address
+extern c fn firstClientAddress(addresses *void) *void as sinty_net_first_client_address
+extern c fn freeClientAddresses(addresses *void) void as g_resolver_free_addresses
+extern c fn anyClientAddress(socket *void) *void as sinty_net_any_client_address
+extern c fn launchClient(
+    name *const u8,
+    worker extern c fn(*void) *void,
+    owner *void,
+    &failure ReceiveFailure
+) *void as sinty_net_launch_client
+extern c fn closeClientSocket(socket *void, error **void) i32 as g_socket_close
+
+fn reportClientError(lifecycle *const ClientLifecycle, line i32, error *void) void {
+    // SAFETY: the error remains live until after reporting.
+    unsafe {
+        const state = *lifecycle
+        const report = state.Report
+        report(state.Clock, line, providerErrorDetail(error))
+        releaseError(error)
+    }
+}
+
+fn resolveClient(lifecycle *const ClientLifecycle) *void {
+    // SAFETY: the configured address is a terminated string checked at startup.
+    unsafe {
+        const state = *lifecycle
+        const address = *state.Address
+        const numeric = parseInetAddress(address)
+        if !isNull(numeric) return numeric
+
+        const resolver = clientResolver()
+        var failure = ReceiveFailure { Value = null<*void>() }
+        const addresses = resolveClientAddress(resolver, address, &failure)
+        if isNull(addresses) {
+            reportClientError(lifecycle, 949, failure.Value)
+            releaseObject(resolver)
+            return null<*void>()
+        }
+        const result = retainObject(firstClientAddress(addresses))
+        freeClientAddresses(addresses)
+        releaseObject(resolver)
+        return result
+    }
+}
+
+fn bindClient(lifecycle *const ClientLifecycle, socket *void) bool {
+    // SAFETY: the new socket owns no binding until this operation.
+    unsafe {
+        const inet = anyClientAddress(socket)
+        const any = inetEndpoint(inet, 0)
+        var failure = ReceiveFailure { Value = null<*void>() }
+        const bound = bindProviderSocket(socket, any, &failure)
+        releaseObject(any)
+        releaseObject(inet)
+        if bound == 0 {
+            reportClientError(lifecycle, 933, failure.Value)
+            return false
+        }
+        const error = clientErrorSlot(&failure)
+        const local = boundEndpoint(socket, error)
+        if isNull(local) {
+            reportClientError(lifecycle, 941, failure.Value)
+            return false
+        }
+        releaseObject(local)
+        return true
+    }
+}
+
+fn openClient(lifecycle *const ClientLifecycle) bool {
+    // SAFETY: the caller holds exclusive access to the unstarted client.
+    unsafe {
+        const state = *lifecycle
+        const inet = resolveClient(lifecycle)
+        if isNull(inet) return false
+        const port = u16.From(state.Port) else { panic("invalid client port") }
+        const destination = inetEndpoint(inet, port)
+        var failure = ReceiveFailure { Value = null<*void>() }
+        const socket = openProviderSocket(inet, &failure)
+        releaseObject(inet)
+        if isNull(socket) {
+            reportClientError(lifecycle, 926, failure.Value)
+            releaseObject(destination)
+            return false
+        }
+        if !bindClient(lifecycle, socket) {
+            releaseObject(socket)
+            releaseObject(destination)
+            return false
+        }
+        *state.Socket = socket
+        *state.Destination = destination
+        return true
+    }
+}
+
+fn releaseClientConnection(lifecycle *const ClientLifecycle) void {
+    // SAFETY: the worker has been joined or was never created.
+    unsafe {
+        const state = *lifecycle
+        const cancel = *state.Cancel
+        if *state.CancelFd != 0 { releaseCancelFd(cancel) }
+        *state.CancelFd = 0
+        releaseObject(cancel)
+        *state.Cancel = null<*void>()
+        releaseObject(*state.Destination)
+        *state.Destination = null<*void>()
+        releaseObject(*state.Socket)
+        *state.Socket = null<*void>()
+    }
+}
+
+fn startClientWorker(lifecycle *const ClientLifecycle) bool {
+    // SAFETY: the socket and destination are installed before launching the worker.
+    unsafe {
+        const state = *lifecycle
+        const cancel = newCancel()
+        *state.Cancel = cancel
+        *state.CancelFd = makeCancelFd(cancel)
+        var failure = ReceiveFailure { Value = null<*void>() }
+        const thread = launchClient(cString("GstNetClientInternalClock"), state.Worker,
+            state.Clock, &failure)
+        *state.Thread = thread
+        if !isNull(thread) return true
+        reportClientError(lifecycle, 957, failure.Value)
+        releaseClientConnection(lifecycle)
+        return false
+    }
+}
+
+extern c fn StartClient(lifecycle *const ClientLifecycle) i32 as sinty_net_start_client {
+    // SAFETY: clock construction owns the projection and its property storage.
+    unsafe {
+        const state = *lifecycle
+        const caller = cString("gst_net_client_internal_clock_start")
+        if !require(!isNull(*state.Address), caller, cString("self->address != NULL")) return 0
+        if !require(isNull(*state.Destination), caller, cString("self->servaddr == NULL")) {
+            return 0
+        }
+        if !openClient(lifecycle) return 0
+        return if startClientWorker(lifecycle) { 1 } else { 0 }
+    }
+}
+
+fn stopClientWorker(lifecycle *const ClientLifecycle) void {
+    // SAFETY: the thread retains its borrowed clock and sockets until join.
+    unsafe {
+        const state = *lifecycle
+        const thread = *state.Thread
+        if isNull(thread) return
+        cancelThread(*state.Cancel)
+        discard joinThread(thread)
+        *state.Thread = null<*void>()
+        releaseClientConnection(lifecycle)
+    }
+}
+
+fn finishClientSocket(lifecycle *const ClientLifecycle) void {
+    // SAFETY: any remaining resources are now exclusively owned by finalization.
+    unsafe {
+        const state = *lifecycle
+        const address = *state.Destination
+        if !isNull(address) {
+            releaseObject(address)
+            *state.Destination = null<*void>()
+        }
+        const socket = *state.Socket
+        if !isNull(socket) {
+            if closeClientSocket(socket, null<**void>()) == 0 {
+                const report = state.Report
+                report(state.Clock, 258, null<*const u8>())
+            }
+            releaseObject(socket)
+            *state.Socket = null<*void>()
+        }
+    }
+}
+
+extern c fn FinishClient(lifecycle *const ClientLifecycle) void as sinty_net_finish_client {
+    stopClientWorker(lifecycle)
+    // SAFETY: GObject finalization owns all remaining clock resources.
+    unsafe {
+        const state = *lifecycle
+        freeBytes(*state.Address)
+        *state.Address = null<*u8>()
+        finishClientSocket(lifecycle)
+        if !isNull(*state.Busses) {
+            const report = state.Report
+            report(state.Clock, 263, null<*const u8>())
+        }
+    }
+}
