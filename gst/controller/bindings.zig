@@ -159,36 +159,40 @@ fn directConstructor(t: c.GType, n: c.guint, params: [*c]c.GObjectConstructParam
 
 const DIRECT_FILE = "../libs/gst/controller/gstdirectcontrolbinding.c";
 
-fn directSet(o: [*c]c.GObject, id: c.guint, v: [*c]const c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
+const DirectProperties = extern struct {
+    source: *[*c]Source,
+    absolute: *c.gboolean,
+};
+
+extern fn sinty_controller_set_direct_property(*const DirectProperties, c.guint, [*c]const c.GValue) c.gboolean;
+extern fn sinty_controller_get_direct_property(*const DirectProperties, c.guint, [*c]c.GValue) c.gboolean;
+extern fn sinty_controller_dispose_direct_source(*[*c]Source) void;
+extern fn sinty_controller_finalize_binding_value(*c.GValue, c.gboolean) void;
+
+fn directProperties(o: [*c]c.GObject) DirectProperties {
     const self: *Direct = @ptrCast(@alignCast(o));
-    switch (id) {
-        1 => {
-            if (self.cs != null) c.gst_object_unref(self.cs);
-            self.cs = @ptrCast(@alignCast(c.g_value_dup_object(v)));
-        },
-        2 => self.ABI.abi.want_absolute = c.g_value_get_boolean(v),
-        else => check.warnInvalid(o, id, spec, DIRECT_FILE, 316),
-    }
+    return .{ .source = &self.cs, .absolute = &self.ABI.abi.want_absolute };
+}
+
+fn directSet(o: [*c]c.GObject, id: c.guint, v: [*c]const c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
+    const props = directProperties(o);
+    if (sinty_controller_set_direct_property(&props, id, v) == 0) check.warnInvalid(o, id, spec, DIRECT_FILE, 316);
 }
 
 fn directGet(o: [*c]c.GObject, id: c.guint, v: [*c]c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
-    const self: *Direct = @ptrCast(@alignCast(o));
-    switch (id) {
-        1 => c.g_value_set_object(v, self.cs),
-        2 => c.g_value_set_boolean(v, self.ABI.abi.want_absolute),
-        else => check.warnInvalid(o, id, spec, DIRECT_FILE, 335),
-    }
+    const props = directProperties(o);
+    if (sinty_controller_get_direct_property(&props, id, v) == 0) check.warnInvalid(o, id, spec, DIRECT_FILE, 335);
 }
 
 fn directDispose(o: [*c]c.GObject) callconv(.c) void {
     const self: *Direct = @ptrCast(@alignCast(o));
-    if (self.cs != null) _ = c.gst_object_replace(@ptrCast(&self.cs), null);
+    sinty_controller_dispose_direct_source(&self.cs);
     direct_parent.?.dispose.?(o);
 }
 
 fn directFinalize(o: [*c]c.GObject) callconv(.c) void {
     const self: *Direct = @ptrCast(@alignCast(o));
-    if (self.cur_value.g_type != 0) c.g_value_unset(&self.cur_value);
+    sinty_controller_finalize_binding_value(&self.cur_value, 1);
     direct_parent.?.finalize.?(o);
 }
 
@@ -299,8 +303,6 @@ pub export fn gst_direct_control_binding_get_type() c.GType {
     }.f);
 }
 
-
-
 fn argbConstructor(t: c.GType, n: c.guint, params: [*c]c.GObjectConstructParam) callconv(.c) [*c]c.GObject {
     const o = argb_parent.?.constructor.?(t, n, params);
     const self: *Argb = @ptrCast(@alignCast(o));
@@ -315,37 +317,41 @@ fn argbConstructor(t: c.GType, n: c.guint, params: [*c]c.GObjectConstructParam) 
 
 const ARGB_FILE = "../libs/gst/controller/gstargbcontrolbinding.c";
 
-fn argbSlot(self: *Argb, id: c.guint) ?*[*c]Source {
-    return switch (id) {
-        1 => &self.cs_a,
-        2 => &self.cs_r,
-        3 => &self.cs_g,
-        4 => &self.cs_b,
-        else => null,
-    };
+const ArgbProperties = extern struct {
+    alpha: *[*c]Source,
+    red: *[*c]Source,
+    green: *[*c]Source,
+    blue: *[*c]Source,
+};
+
+extern fn sinty_controller_set_argb_property(*const ArgbProperties, c.guint, [*c]const c.GValue) c.gboolean;
+extern fn sinty_controller_get_argb_property(*const ArgbProperties, c.guint, [*c]c.GValue) c.gboolean;
+extern fn sinty_controller_dispose_argb_sources(*const ArgbProperties) void;
+
+fn argbProperties(o: [*c]c.GObject) ArgbProperties {
+    const self: *Argb = @ptrCast(@alignCast(o));
+    return .{ .alpha = &self.cs_a, .red = &self.cs_r, .green = &self.cs_g, .blue = &self.cs_b };
 }
 
 fn argbSet(o: [*c]c.GObject, id: c.guint, v: [*c]const c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
-    const self: *Argb = @ptrCast(@alignCast(o));
-    const slot = argbSlot(self, id) orelse return check.warnInvalid(o, id, spec, ARGB_FILE, 187);
-    _ = c.gst_object_replace(@ptrCast(slot), @ptrCast(@alignCast(c.g_value_get_object(v))));
+    const props = argbProperties(o);
+    if (sinty_controller_set_argb_property(&props, id, v) == 0) check.warnInvalid(o, id, spec, ARGB_FILE, 187);
 }
 
 fn argbGet(o: [*c]c.GObject, id: c.guint, v: [*c]c.GValue, spec: [*c]c.GParamSpec) callconv(.c) void {
-    const self: *Argb = @ptrCast(@alignCast(o));
-    const slot = argbSlot(self, id) orelse return check.warnInvalid(o, id, spec, ARGB_FILE, 212);
-    c.g_value_set_object(v, slot.*);
+    const props = argbProperties(o);
+    if (sinty_controller_get_argb_property(&props, id, v) == 0) check.warnInvalid(o, id, spec, ARGB_FILE, 212);
 }
 
 fn argbDispose(o: [*c]c.GObject) callconv(.c) void {
-    const self: *Argb = @ptrCast(@alignCast(o));
-    for (1..5) |i| _ = c.gst_object_replace(@ptrCast(argbSlot(self, @intCast(i)).?), null);
+    const props = argbProperties(o);
+    sinty_controller_dispose_argb_sources(&props);
     argb_parent.?.dispose.?(o);
 }
 
 fn argbFinalize(o: [*c]c.GObject) callconv(.c) void {
     const self: *Argb = @ptrCast(@alignCast(o));
-    c.g_value_unset(&self.cur_value);
+    sinty_controller_finalize_binding_value(&self.cur_value, 0);
     argb_parent.?.finalize.?(o);
 }
 
@@ -444,7 +450,6 @@ pub export fn gst_argb_control_binding_get_type() c.GType {
     }.f);
 }
 
-
 extern fn sinty_controller_proxy_sync(*c.GWeakRef, [*c]const u8, u64, u64) c.gboolean;
 extern fn sinty_controller_proxy_value(*c.GWeakRef, [*c]const u8, u64) [*c]c.GValue;
 extern fn sinty_controller_proxy_array(*c.GWeakRef, [*c]const u8, u64, u64, c.guint, c.gpointer, c.gint) c.gboolean;
@@ -469,15 +474,17 @@ fn proxyGArray(b: [*c]Binding, ts: c.GstClockTime, interval: c.GstClockTime, n: 
     return sinty_controller_proxy_array(&self.ref_object, self.property_name, ts, interval, n, @ptrCast(values), 1);
 }
 
+extern fn sinty_controller_init_proxy_reference(*c.GWeakRef) void;
+extern fn sinty_controller_finalize_proxy_reference(*c.GWeakRef, [*c]u8) void;
+
 fn proxyInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     const self: *Proxy = @ptrCast(@alignCast(inst));
-    c.g_weak_ref_init(&self.ref_object, null);
+    sinty_controller_init_proxy_reference(&self.ref_object);
 }
 
 fn proxyFinalize(o: [*c]c.GObject) callconv(.c) void {
     const self: *Proxy = @ptrCast(@alignCast(o));
-    c.g_weak_ref_clear(&self.ref_object);
-    c.g_free(self.property_name);
+    sinty_controller_finalize_proxy_reference(&self.ref_object, self.property_name);
     proxy_parent.?.finalize.?(o);
 }
 

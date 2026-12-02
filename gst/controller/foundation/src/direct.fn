@@ -107,7 +107,7 @@ extern c fn GetDirectArray(
         const samples = allocateDoubles(n, 8)
         const result = controlArray((*binding).Source, time, interval, count, samples)
         if result != 0 { writeDirectSamples(binding, samples, n, dest) }
-        freeDoubles(samples)
+        freeMemory(samples)
         return result
     }
 }
@@ -125,7 +125,7 @@ extern c fn GetDirectValues(
         const samples = allocateDoubles(n, 8)
         const result = controlArray((*binding).Source, time, interval, count, samples)
         if result != 0 { boxDirectSamples(binding, samples, n, dest) }
-        freeDoubles(samples)
+        freeMemory(samples)
         return result
     }
 }

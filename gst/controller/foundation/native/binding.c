@@ -105,3 +105,8 @@ char **sinty_controller_proxy_property(GstProxyControlBinding *binding)
 {
 	return &binding->property_name;
 }
+
+GType sinty_controller_value_type(const GValue *value)
+{
+	return G_VALUE_TYPE(value);
+}

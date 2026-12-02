@@ -1,0 +1,136 @@
+package sinty.controller
+
+struct DirectProperties {
+    Source **void
+    Absolute *i32
+}
+
+struct ArgbProperties {
+    Alpha **void
+    Red **void
+    Green **void
+    Blue **void
+}
+
+extern c fn duplicateObject(value *const void) *void as g_value_dup_object
+extern c fn readObject(value *const void) *void as g_value_get_object
+extern c fn writeObject(value *void, object *void) void as g_value_set_object
+extern c fn readBoolean(value *const void) i32 as g_value_get_boolean
+extern c fn writeBoolean(value *void, state i32) void as g_value_set_boolean
+extern c fn replaceSource(source **void, replacement *void) i32 as gst_object_replace
+extern c fn valueType(value *const void) usize as sinty_controller_value_type
+extern c fn unsetBindingValue(value *void) void as g_value_unset
+extern c fn clearWeakReference(reference *void) void as g_weak_ref_clear
+extern c fn initializeWeakReference(reference *void, object *void) void as g_weak_ref_init
+
+extern c fn SetDirectProperty(binding *const DirectProperties, id u32, value *const void)
+    i32 as sinty_controller_set_direct_property {
+    // SAFETY: the source slot owns a reference; the input value keeps the next one live.
+    unsafe {
+        if id == 1 {
+            const source = (*binding).Source
+            if !isNull(*source) { unrefBindingObject(*source) }
+            *source = duplicateObject(value)
+            return 1
+        }
+        if id == 2 {
+            const absolute = (*binding).Absolute
+            *absolute = readBoolean(value)
+            return 1
+        }
+        return 0
+    }
+}
+
+extern c fn GetDirectProperty(binding *const DirectProperties, id u32, value *void)
+    i32 as sinty_controller_get_direct_property {
+    // SAFETY: GObject supplies an initialized value of the installed property type.
+    unsafe {
+        const fields = *binding
+        if id == 1 {
+            writeObject(value, *fields.Source)
+            return 1
+        }
+        if id == 2 {
+            writeBoolean(value, *fields.Absolute)
+            return 1
+        }
+        return 0
+    }
+}
+
+extern c fn DisposeDirectSource(source **void) void as sinty_controller_dispose_direct_source {
+    // SAFETY: gst_object_replace releases the reference stored in the source slot.
+    unsafe {
+        if !isNull(*source) { discard replaceSource(source, null<*void>()) }
+    }
+}
+
+fn argbSource(binding *const ArgbProperties, id u32) **void {
+    // SAFETY: the instance owns all channel slots through the property callback.
+    unsafe {
+        const channels = *binding
+        if id == 1 return channels.Alpha
+        if id == 2 return channels.Red
+        if id == 3 return channels.Green
+        if id == 4 return channels.Blue
+        return null<**void>()
+    }
+}
+
+extern c fn SetArgbProperty(binding *const ArgbProperties, id u32, value *const void)
+    i32 as sinty_controller_set_argb_property {
+    const source = argbSource(binding, id)
+    if isNull(source) return 0
+    // SAFETY: gst_object_replace takes its own reference to the borrowed GValue object.
+    unsafe {
+        discard replaceSource(source, readObject(value))
+        return 1
+    }
+}
+
+extern c fn GetArgbProperty(binding *const ArgbProperties, id u32, value *void)
+    i32 as sinty_controller_get_argb_property {
+    const source = argbSource(binding, id)
+    if isNull(source) return 0
+    // SAFETY: the channel slot is live and value is initialized for a source object.
+    unsafe {
+        writeObject(value, *source)
+        return 1
+    }
+}
+
+extern c fn DisposeArgbSources(binding *const ArgbProperties)
+    void as sinty_controller_dispose_argb_sources {
+    // SAFETY: the binding owns each channel reference until dispose.
+    unsafe {
+        const channels = *binding
+        const empty = null<*void>()
+        discard replaceSource(channels.Alpha, empty)
+        discard replaceSource(channels.Red, empty)
+        discard replaceSource(channels.Green, empty)
+        discard replaceSource(channels.Blue, empty)
+    }
+}
+
+extern c fn FinalizeBindingValue(value *void, requireType i32)
+    void as sinty_controller_finalize_binding_value {
+    // SAFETY: the instance owns the value until its finalize callback returns.
+    unsafe {
+        if requireType == 0 || valueType(value) != 0 { unsetBindingValue(value) }
+    }
+}
+
+extern c fn InitProxyReference(reference *void) void as sinty_controller_init_proxy_reference {
+    // SAFETY: GObject supplies zeroed instance storage to the init callback.
+    unsafe { initializeWeakReference(reference, null<*void>()) }
+}
+
+extern c fn FinalizeProxyReference(reference *void, name *u8)
+    void as sinty_controller_finalize_proxy_reference {
+    // SAFETY: a proxy owns the name and initialized weak reference until finalization.
+    unsafe {
+        clearWeakReference(reference)
+        freeMemory(name)
+    }
+}

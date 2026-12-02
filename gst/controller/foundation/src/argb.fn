@@ -141,10 +141,10 @@ extern c fn GetArgbArray(
             writeArgbSamples(alpha.Buffer, red.Buffer, green.Buffer, blue.Buffer,
                 usize.From(count), dest, boxed)
         }
-        freeDoubles(alpha.Buffer)
-        freeDoubles(red.Buffer)
-        freeDoubles(green.Buffer)
-        freeDoubles(blue.Buffer)
+        freeMemory(alpha.Buffer)
+        freeMemory(red.Buffer)
+        freeMemory(green.Buffer)
+        freeMemory(blue.Buffer)
         return status
     }
 }
