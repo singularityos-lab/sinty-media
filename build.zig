@@ -178,6 +178,23 @@ pub fn build(b: *std.Build) void {
     controller_build.addFileInput(b.path("tools/foundation-ar.sh"));
     const controller_out = controller_build.addPrefixedOutputDirectoryArg("BUILD_DIR=", "controller");
 
+    const net_path = "gst/net/foundation";
+    const net_build = b.addSystemCommand(&.{ "make", "-C", net_path });
+    net_build.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
+    net_build.addArg(b.fmt("ZIG={s}", .{b.graph.zig_exe}));
+    if (target.query.isNativeTriple())
+        net_build.addArg(b.fmt("CC={s} cc", .{b.graph.zig_exe}))
+    else
+        nativeTarget(b, net_build, target);
+    const net_inputs = [_][]const u8{
+        "Makefile", "foundation.package", "foundation.lock", "src/ntp.fn", "src/packet.fn",
+    };
+    for (net_inputs) |file|
+        net_build.addFileInput(b.path(b.pathJoin(&.{ net_path, file })));
+    net_build.addFileInput(b.path("tools/foundation-cc.sh"));
+    net_build.addFileInput(b.path("tools/foundation-ar.sh"));
+    const net_out = net_build.addPrefixedOutputDirectoryArg("BUILD_DIR=", "net");
+
     for (libs) |l| {
         const root = gstModule(b, l.root, target, optimize, l.system);
         if (l.root != null) root.addOptions("config", config);
@@ -205,6 +222,11 @@ pub fn build(b: *std.Build) void {
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/binding-classes.c"), .flags = &.{"-fno-lto"} });
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/types.c") });
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/sources.c"), .flags = &.{"-fno-lto"} });
+        }
+        const net = std.mem.eql(u8, l.name, "gstnet-1.0");
+        if (net) {
+            root.addObjectFile(net_out.path(b, "lib/libsinty_net.a"));
+            root.addCSourceFile(.{ .file = b.path(net_path ++ "/native/socket.c") });
         }
         const lib = b.addLibrary(.{
             .name = l.name,
@@ -234,6 +256,11 @@ pub fn build(b: *std.Build) void {
             lib.setVersionScript(b.path(controller_path ++ "/native/exports.map"));
             b.step("controller", "build the GStreamer controller library").dependOn(&inst.step);
         }
+        if (net) {
+            lib.lto = .thin;
+            lib.setVersionScript(b.path(net_path ++ "/native/exports.map"));
+            b.step("net", "build the GStreamer net library").dependOn(&inst.step);
+        }
         if (l.root == null) continue;
         const tm = gstModule(b, l.root, target, optimize, l.system);
         tm.addOptions("config", config);
@@ -241,8 +268,12 @@ pub fn build(b: *std.Build) void {
             tm.addObjectFile(fft_out.path(b, "lib/libsinty_fft.a"));
             tm.addCSourceFile(.{ .file = b.path(fft_path ++ "/native/convert.c") });
         }
+        if (net) {
+            tm.addObjectFile(net_out.path(b, "lib/libsinty_net.a"));
+            tm.addCSourceFile(.{ .file = b.path(net_path ++ "/native/socket.c") });
+        }
         const t = b.addTest(.{ .root_module = tm, .use_llvm = true });
-        if (fft) t.lto = .thin;
+        if (fft or net) t.lto = .thin;
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
 

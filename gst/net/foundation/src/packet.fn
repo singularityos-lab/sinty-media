@@ -1,0 +1,224 @@
+package sinty.net
+
+struct TimePacket {
+    Local u64
+    Remote u64
+}
+
+struct ReceiveFailure {
+    Value *void
+}
+
+extern c fn allocatePacket() *TimePacket as sinty_net_allocate_packet
+extern c fn allocateBytes(size usize) *u8 as g_malloc0
+extern c fn freePacket(packet *TimePacket) void as g_free
+extern c fn freeBytes(data *u8) void as sinty_net_free_bytes
+extern c fn socketType() usize as g_socket_get_type
+extern c fn addressType() usize as g_socket_address_get_type
+extern c fn isInstance(object *void, typ usize) i32 as g_type_check_instance_is_a
+extern c fn warnPrecondition(domain *const u8, caller *const u8, expression *const u8) void
+    as g_return_if_fail_warning
+extern c fn socketReceive(
+    socket *void,
+    source **void,
+    data *u8,
+    size usize,
+    &failure ReceiveFailure
+) isize as sinty_net_socket_receive
+extern c fn socketSend(
+    socket *void,
+    dest *void,
+    data *const u8,
+    size usize,
+    cancel *void,
+    error **void
+) isize as g_socket_send_to
+extern c fn getBlocking(socket *void) i32 as g_socket_get_blocking
+extern c fn setBlocking(socket *void, blocking i32) void as g_socket_set_blocking
+extern c fn wouldBlock(error *void) i32 as sinty_net_would_block
+extern c fn shortPacket(error **void, size isize, expected usize) void as sinty_net_short_packet
+extern c fn releaseError(error *void) void as g_error_free
+extern c fn propagateError(dest **void, error *void) void as g_propagate_error
+
+fn readWord(data *const u8) u32 {
+    // SAFETY: the caller supplies four readable network-order bytes.
+    unsafe {
+        return (u32.From(*data) << 24) | (u32.From(*(data + 1)) << 16) |
+            (u32.From(*(data + 2)) << 8) | u32.From(*(data + 3))
+    }
+}
+
+fn readTimestamp(data *const u8) u64 {
+    // SAFETY: the caller supplies eight readable network-order bytes.
+    unsafe {
+        return (u64.From(readWord(data)) << 32) | u64.From(readWord(data + 4))
+    }
+}
+
+fn byte(value u64) u8 {
+    const octet = u8.From(value & 255) else { panic("byte out of range") }
+    octet
+}
+
+fn writeWord(data *u8, value u64) void {
+    // SAFETY: the caller supplies four writable network-order bytes.
+    unsafe {
+        *data = byte(value >> 24)
+        *(data + 1) = byte(value >> 16)
+        *(data + 2) = byte(value >> 8)
+        *(data + 3) = byte(value)
+    }
+}
+
+fn writeTimestamp(data *u8, value u64) void {
+    // SAFETY: the caller supplies eight writable network-order bytes.
+    unsafe {
+        writeWord(data, value >> 32)
+        writeWord(data + 4, value)
+    }
+}
+
+fn require(condition bool, caller *const u8, expression *const u8) bool {
+    if condition return true
+    // SAFETY: diagnostics borrow static C strings.
+    unsafe { warnPrecondition(cString("GStreamer-Net"), caller, expression) }
+    false
+}
+
+fn validError(error **void) bool {
+    // SAFETY: a present out pointer is caller-owned storage for a GError.
+    unsafe { return isNull(error) || isNull(*error) }
+}
+
+extern c fn NewTimePacket(data *const u8) *TimePacket as gst_net_time_packet_new {
+    // SAFETY: a present packet buffer contains sixteen bytes.
+    unsafe {
+        const packet = allocatePacket()
+        if isNull(data) {
+            *packet = TimePacket {
+                Local = 18446744073709551615 Remote = 18446744073709551615
+            }
+        } else {
+            *packet = TimePacket { Local = readTimestamp(data) Remote = readTimestamp(data + 8) }
+        }
+        return packet
+    }
+}
+
+extern c fn FreeTimePacket(packet *TimePacket) void as gst_net_time_packet_free {
+    // SAFETY: the caller transfers a GLib packet allocation.
+    unsafe { freePacket(packet) }
+}
+
+extern c fn CopyTimePacket(source *const TimePacket) *TimePacket as gst_net_time_packet_copy {
+    // SAFETY: source is a live packet borrowed for the copy.
+    unsafe {
+        const packet = allocatePacket()
+        *packet = *source
+        return packet
+    }
+}
+
+extern c fn SerializeTimePacket(packet *const TimePacket) *u8
+    as gst_net_time_packet_serialize {
+    // SAFETY: the new buffer has sixteen writable bytes.
+    unsafe {
+        const data = allocateBytes(16)
+        const value = *packet
+        writeTimestamp(data, value.Local)
+        writeTimestamp(data + 8, value.Remote)
+        return data
+    }
+}
+
+fn receiveDatagram(socket *void, source **void, error **void, data *u8, size usize) isize {
+    // SAFETY: the socket and optional out pointers remain live for the call.
+    unsafe {
+        while true {
+            var failure = ReceiveFailure { Value = null<*void>() }
+            const got = socketReceive(socket, source, data, size, &failure)
+            if got >= 0 return got
+            if wouldBlock(failure.Value) != 0 {
+                releaseError(failure.Value)
+                continue
+            }
+            propagateError(error, failure.Value)
+            return -1
+        }
+        return -1
+    }
+}
+
+extern c fn ReceiveBytes(
+    socket *void,
+    source **void,
+    error **void,
+    data *u8,
+    size usize
+) isize as sinty_net_receive_bytes {
+    const got = receiveDatagram(socket, source, error, data, size)
+    const received = usize.From(got) else { return -1 }
+    if received < size {
+        // SAFETY: the checked error destination is borrowed.
+        unsafe { shortPacket(error, got, size) }
+        return -1
+    }
+    got
+}
+
+fn receivePacket(socket *void, source **void, error **void, &storage [u8]) *TimePacket {
+    // SAFETY: storage is the writable packet-sized buffer.
+    unsafe {
+        const data = storage.pointer
+        if ReceiveBytes(socket, source, error, data, 16) < 0 return null<*TimePacket>()
+        return NewTimePacket(data)
+    }
+}
+
+extern c fn ReceiveTimePacket(socket *void, source **void, error **void)
+    *TimePacket as gst_net_time_packet_receive {
+    // SAFETY: GIO borrows the socket and fills a packet-sized local buffer.
+    unsafe {
+        const caller = cString("gst_net_time_packet_receive")
+        const isSocket = isInstance(socket, socketType()) != 0
+        if !require(isSocket, caller, cString("G_IS_SOCKET (socket)")) {
+            return null<*TimePacket>()
+        }
+        if !require(validError(error), caller, cString("error == NULL || *error == NULL")) {
+            return null<*TimePacket>()
+        }
+        var storage [16]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        return receivePacket(socket, source, error, &storage)
+    }
+}
+
+extern c fn SendBytes(socket *void, dest *void, data *u8, size usize, error **void)
+    i32 as sinty_net_send_bytes {
+    // SAFETY: data is transferred and the socket is borrowed.
+    unsafe {
+        const blocking = getBlocking(socket)
+        if blocking != 0 { setBlocking(socket, 0) }
+        const sent = socketSend(socket, dest, data, size, null<*void>(), error)
+        freeBytes(data)
+        if blocking != 0 { setBlocking(socket, 1) }
+        const written = usize.From(sent) else { return 0 }
+        return if written == size { 1 } else { 0 }
+    }
+}
+
+extern c fn SendTimePacket(packet *const TimePacket, socket *void, dest *void, error **void)
+    i32 as gst_net_time_packet_send {
+    // SAFETY: the packet, socket and destination are borrowed.
+    unsafe {
+        const caller = cString("gst_net_time_packet_send")
+        if !require(!isNull(packet), caller, cString("packet != NULL")) return 0
+        const isSocket = isInstance(socket, socketType()) != 0
+        if !require(isSocket, caller, cString("G_IS_SOCKET (socket)")) {
+            return 0
+        }
+        const address = cString("G_IS_SOCKET_ADDRESS (dest_address)")
+        if !require(isInstance(dest, addressType()) != 0, caller, address) return 0
+        if !require(validError(error), caller, cString("error == NULL || *error == NULL")) return 0
+        return SendBytes(socket, dest, SerializeTimePacket(packet), 16, error)
+    }
+}

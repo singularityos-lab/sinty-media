@@ -17,7 +17,6 @@ pub const NONE: u64 = std.math.maxInt(u64);
 pub const SECOND: u64 = 1_000_000_000;
 
 const Packet = c.GstNetTimePacket;
-const PACKET_SIZE = 16;
 pub const NTP_SIZE = 48;
 
 var addr_api: gtype.Once = .{};
@@ -119,22 +118,6 @@ pub export fn gst_buffer_add_net_control_message_meta(b: [*c]c.GstBuffer, msg: ?
     return m;
 }
 
-pub fn be64(p: [*]const u8) u64 {
-    return std.mem.readInt(u64, p[0..8], .big);
-}
-
-pub fn be32(p: [*]const u8) u32 {
-    return std.mem.readInt(u32, p[0..4], .big);
-}
-
-pub fn put64(p: [*]u8, v: u64) void {
-    std.mem.writeInt(u64, p[0..8], v, .big);
-}
-
-pub fn put32(p: [*]u8, v: u32) void {
-    std.mem.writeInt(u32, p[0..4], v, .big);
-}
-
 fn copyBoxed(p: c.gconstpointer) callconv(.c) c.gpointer {
     return gst_net_time_packet_copy(@ptrCast(@alignCast(p)));
 }
@@ -151,80 +134,22 @@ pub export fn gst_net_time_packet_get_type() c.GType {
     }.f);
 }
 
-pub export fn gst_net_time_packet_new(buf: [*c]const u8) [*c]Packet {
-    const p: [*c]Packet = @ptrCast(@alignCast(c.g_malloc0(@sizeOf(Packet))));
-    if (buf != null) {
-        p.*.local_time = be64(buf);
-        p.*.remote_time = be64(buf + 8);
-    } else {
-        p.*.local_time = NONE;
-        p.*.remote_time = NONE;
-    }
-    return p;
-}
+pub extern fn gst_net_time_packet_new([*c]const u8) [*c]Packet;
+pub extern fn gst_net_time_packet_free([*c]Packet) void;
+pub extern fn gst_net_time_packet_copy([*c]const Packet) [*c]Packet;
+pub extern fn gst_net_time_packet_serialize([*c]const Packet) [*c]u8;
+pub extern fn gst_net_time_packet_receive(?*c.GSocket, [*c]?*c.GSocketAddress, [*c][*c]c.GError) [*c]Packet;
+pub extern fn gst_net_time_packet_send([*c]const Packet, ?*c.GSocket, ?*c.GSocketAddress, [*c][*c]c.GError) c.gboolean;
 
-pub export fn gst_net_time_packet_free(p: [*c]Packet) void {
-    c.g_free(p);
-}
-
-pub export fn gst_net_time_packet_copy(p: [*c]const Packet) [*c]Packet {
-    const r: [*c]Packet = @ptrCast(@alignCast(c.g_malloc0(@sizeOf(Packet))));
-    r.*.local_time = p.*.local_time;
-    r.*.remote_time = p.*.remote_time;
-    return r;
-}
-
-pub export fn gst_net_time_packet_serialize(p: [*c]const Packet) [*c]u8 {
-    const r: [*c]u8 = @ptrCast(c.g_malloc0(PACKET_SIZE));
-    put64(r, p.*.local_time);
-    put64(r + 8, p.*.remote_time);
-    return r;
-}
+extern fn sinty_net_receive_bytes(?*c.GSocket, [*c]?*c.GSocketAddress, [*c][*c]c.GError, [*]u8, usize) isize;
+extern fn sinty_net_send_bytes(?*c.GSocket, ?*c.GSocketAddress, [*c]u8, usize, [*c][*c]c.GError) c.gboolean;
 
 pub fn receive(sock: ?*c.GSocket, src: [*c]?*c.GSocketAddress, err: [*c][*c]c.GError, buf: []u8) isize {
-    while (true) {
-        var e: [*c]c.GError = null;
-        const r = c.g_socket_receive_from(sock, @ptrCast(src), @ptrCast(buf.ptr), buf.len, null, &e);
-        if (r < 0) {
-            if (e.*.code == c.G_IO_ERROR_WOULD_BLOCK) {
-                c.g_error_free(e);
-                continue;
-            }
-            c.g_propagate_error(err, e);
-            return -1;
-        }
-        if (r < buf.len) {
-            c.g_set_error(err, c.g_io_error_quark(), c.G_IO_ERROR_INVALID_DATA, "short time packet (%d < %d)", @as(c_int, @intCast(r)), @as(c_int, @intCast(buf.len)));
-            return -1;
-        }
-        return r;
-    }
-}
-
-pub export fn gst_net_time_packet_receive(sock: ?*c.GSocket, src: [*c]?*c.GSocketAddress, err: [*c][*c]c.GError) [*c]Packet {
-    if (!that(gtype.instanceOf(sock, c.g_socket_get_type()), "gst_net_time_packet_receive", "G_IS_SOCKET (socket)")) return null;
-    if (!that(err == null or err.* == null, "gst_net_time_packet_receive", "error == NULL || *error == NULL")) return null;
-    var buf: [PACKET_SIZE]u8 = undefined;
-    if (receive(sock, src, err, &buf) < 0) return null;
-    return gst_net_time_packet_new(&buf);
+    return sinty_net_receive_bytes(sock, src, err, buf.ptr, buf.len);
 }
 
 pub fn sendTo(sock: ?*c.GSocket, dest: ?*c.GSocketAddress, data: [*c]u8, size: usize, err: [*c][*c]c.GError) bool {
-    const blocking = c.g_socket_get_blocking(sock);
-    if (blocking != 0) c.g_socket_set_blocking(sock, 0);
-    const r = c.g_socket_send_to(sock, dest, @ptrCast(data), size, null, err);
-    c.g_free(data);
-    if (blocking != 0) c.g_socket_set_blocking(sock, 1);
-    return r == @as(isize, @intCast(size));
-}
-
-pub export fn gst_net_time_packet_send(p: [*c]const Packet, sock: ?*c.GSocket, dest: ?*c.GSocketAddress, err: [*c][*c]c.GError) c.gboolean {
-    const F = "gst_net_time_packet_send";
-    if (!that(p != null, F, "packet != NULL")) return 0;
-    if (!that(gtype.instanceOf(sock, c.g_socket_get_type()), F, "G_IS_SOCKET (socket)")) return 0;
-    if (!that(gtype.instanceOf(dest, c.g_socket_address_get_type()), F, "G_IS_SOCKET_ADDRESS (dest_address)")) return 0;
-    if (!that(err == null or err.* == null, F, "error == NULL || *error == NULL")) return 0;
-    return @intFromBool(sendTo(sock, dest, gst_net_time_packet_serialize(p), PACKET_SIZE, err));
+    return sinty_net_send_bytes(sock, dest, data, size, err) != 0;
 }
 
 pub export fn gst_net_utils_set_socket_tos(sock: ?*c.GSocket, dscp: c.gint) c.gboolean {
@@ -238,7 +163,7 @@ pub export fn gst_net_utils_set_socket_tos(sock: ?*c.GSocket, dscp: c.gint) c.gb
     return ret;
 }
 
-pub const Ntp = struct {
+pub const Ntp = extern struct {
     origin: u64 = 0,
     receive: u64 = 0,
     transmit: u64 = 0,
@@ -250,69 +175,20 @@ pub const NTP_KOD_DENY = 1;
 pub const NTP_KOD_RATE = 2;
 pub const NTP_KOD_UNKNOWN = 3;
 
+extern fn sinty_net_ntp_quark() c.GQuark;
+extern fn sinty_net_parse_ntp([*]const u8, [*c][*c]c.GError, *Ntp) c.gboolean;
+extern fn sinty_net_serialize_ntp(*const Ntp) [*c]u8;
+
 pub fn ntpQuark() c.GQuark {
-    return c.g_quark_from_static_string("gst-ntp-error-quark");
-}
-
-fn ntpTime(s: u32, f: u32) u64 {
-    return c.gst_util_uint64_scale(s, SECOND, 1) +% c.gst_util_uint64_scale(f, SECOND, @as(u64, 1) << 32);
-}
-
-fn ntpSeconds(t: u64) u32 {
-    return @truncate(c.gst_util_uint64_scale(t, 1, SECOND));
-}
-
-fn ntpFraction(t: u64) u32 {
-    const s = c.gst_util_uint64_scale(t, 1, SECOND);
-    return @truncate(c.gst_util_uint64_scale(t -% s, @as(u64, 1) << 32, SECOND));
+    return sinty_net_ntp_quark();
 }
 
 pub fn ntpParse(b: [*]const u8, err: [*c][*c]c.GError) ?Ntp {
-    const version = (b[0] >> 3) & 7;
-    const stratum = b[1];
-    const poll: i8 = @bitCast(b[2]);
-    if (version != 4) {
-        c.g_set_error(err, ntpQuark(), NTP_WRONG_VERSION, "Invalid NTP version %d", @as(c_int, version));
-        return null;
-    }
-    if (stratum == 0) {
-        var code = [5]u8{ b[12], b[13], b[14], b[15], 0 };
-        const s = std.mem.sliceTo(&code, 0);
-        const deny = [_][]const u8{ "AUTH", "AUTO", "CRYP", "DENY", "RSTR", "NKEY" };
-        for (deny) |d| {
-            if (std.mem.eql(u8, s, d)) {
-                c.g_set_error(err, ntpQuark(), NTP_KOD_DENY, "Kiss-o'-Death denied '%s'", &code);
-                return null;
-            }
-        }
-        if (std.mem.eql(u8, s, "RATE")) {
-            c.g_set_error(err, ntpQuark(), NTP_KOD_RATE, "Kiss-o'-Death '%s'", &code);
-        } else c.g_set_error(err, ntpQuark(), NTP_KOD_UNKNOWN, "Kiss-o'-Death unknown '%s'", &code);
-        return null;
-    }
-    var r = Ntp{};
-    r.origin = ntpTime(be32(b + 24), be32(b + 28));
-    r.receive = ntpTime(be32(b + 32), be32(b + 36));
-    r.transmit = ntpTime(be32(b + 40), be32(b + 44));
-    if (poll >= 3) {
-        r.poll = NONE;
-    } else if (poll >= 0) {
-        r.poll = SECOND << @intCast(poll);
-    } else r.poll = SECOND >> @intCast(-@as(i16, poll));
-    return r;
+    var packet: Ntp = undefined;
+    if (sinty_net_parse_ntp(b, err, &packet) == 0) return null;
+    return packet;
 }
 
 pub fn ntpSerialize(p: Ntp) [*c]u8 {
-    const r: [*c]u8 = @ptrCast(c.g_malloc0(NTP_SIZE));
-    r[0] = (3 << 6) | (4 << 3) | 3;
-    r[1] = 16;
-    r[2] = 3;
-    r[3] = 0;
-    put32(r + 24, ntpSeconds(p.origin));
-    put32(r + 28, ntpFraction(p.origin));
-    put32(r + 32, ntpSeconds(p.receive));
-    put32(r + 36, ntpFraction(p.receive));
-    put32(r + 40, ntpSeconds(p.transmit));
-    put32(r + 44, ntpFraction(p.transmit));
-    return r;
+    return sinty_net_serialize_ntp(&p);
 }

@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root sinty.net 0.1.0
+target linux
+native c sinty_net - sha256:df3d99c6a6ea81d07d225126a69a9d68dd7e24f9e6d632ca450cafa16f6fec9a

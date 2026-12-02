@@ -1,0 +1,113 @@
+package sinty.net
+
+struct NtpPacket {
+    Origin u64 = 0
+    Receive u64 = 0
+    Transmit u64 = 0
+    Poll u64 = 0
+}
+
+extern c fn scaleTime(value u64, numerator u64, denominator u64) u64
+    as gst_util_uint64_scale
+extern c fn staticQuark(name *const u8) u32 as g_quark_from_static_string
+extern c fn versionError(error **void, domain u32, version i32) void as sinty_net_ntp_version_error
+extern c fn kissError(error **void, domain u32, kind i32, code *const u8) void
+    as sinty_net_ntp_kiss_error
+
+extern c fn NtpQuark() u32 as sinty_net_ntp_quark {
+    // SAFETY: GLib retains a process-lifetime string.
+    unsafe { return staticQuark(cString("gst-ntp-error-quark")) }
+}
+
+fn ntpTime(data *const u8) u64 {
+    // SAFETY: the timestamp occupies eight bytes in the NTP datagram.
+    unsafe {
+        return scaleTime(u64.From(readWord(data)), 1000000000, 1) +
+            scaleTime(u64.From(readWord(data + 4)), 1000000000, 4294967296)
+    }
+}
+
+fn writeTime(data *u8, time u64) void {
+    // SAFETY: only the low 32 bits of each scaled field are written.
+    unsafe {
+        const seconds = scaleTime(time, 1, 1000000000)
+        const fraction = scaleTime(time - seconds, 4294967296, 1000000000)
+        writeWord(data, seconds)
+        writeWord(data + 4, fraction)
+    }
+}
+
+fn kissKind(code u32) i32 {
+    // SAFETY: the comparison codes have four readable bytes.
+    unsafe {
+        if code == readWord(cString("AUTH")) || code == readWord(cString("AUTO")) ||
+            code == readWord(cString("CRYP")) || code == readWord(cString("DENY")) ||
+            code == readWord(cString("RSTR")) || code == readWord(cString("NKEY")) {
+            return 1
+        }
+        if code == readWord(cString("RATE")) return 2
+        return 3
+    }
+}
+
+fn pollInterval(octet u8) u64 {
+    const exponent = u64.From(octet)
+    const second u64 = 1000000000
+    if exponent < 3 return second << exponent
+    if exponent < 128 return 18446744073709551615
+    const magnitude u64 = 256 - exponent
+    if magnitude >= 64 return 0
+    second >> magnitude
+}
+
+fn failKiss(error **void, &code [u8]) void {
+    // SAFETY: code contains the four-byte reference ID and its terminator.
+    unsafe {
+        const text = code.pointer
+        kissError(error, NtpQuark(), kissKind(readWord(text)), text)
+    }
+}
+
+extern c fn ParseNtp(data *const u8, error **void, result *NtpPacket)
+    i32 as sinty_net_parse_ntp {
+    // SAFETY: the caller receives a complete 48-byte datagram before parsing.
+    unsafe {
+        const version = i32.From((*data >> 3) & 7)
+        if version != 4 {
+            versionError(error, NtpQuark(), version)
+            return 0
+        }
+        if *(data + 1) == 0 {
+            var code [5]u8 = [0, 0, 0, 0, 0]
+            var i usize = 0
+            while i < 4 {
+                code[i] = *(data + 12 + i)
+                i += 1
+            }
+            failKiss(error, &code)
+            return 0
+        }
+        *result = NtpPacket {
+            Origin = ntpTime(data + 24)
+            Receive = ntpTime(data + 32)
+            Transmit = ntpTime(data + 40)
+            Poll = pollInterval(*(data + 2))
+        }
+        return 1
+    }
+}
+
+extern c fn SerializeNtp(packet *const NtpPacket) *u8 as sinty_net_serialize_ntp {
+    // SAFETY: the buffer is initially zero and has 48 writable bytes.
+    unsafe {
+        const data = allocateBytes(48)
+        *data = 227
+        *(data + 1) = 16
+        *(data + 2) = 3
+        const value = *packet
+        writeTime(data + 24, value.Origin)
+        writeTime(data + 32, value.Receive)
+        writeTime(data + 40, value.Transmit)
+        return data
+    }
+}
