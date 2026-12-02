@@ -1,6 +1,5 @@
 const std = @import("std");
 const c = @import("../c.zig").c;
-const gtype = @import("../gtype.zig");
 const check = @import("check.zig");
 
 comptime {
@@ -18,36 +17,13 @@ var interp_offset: c.gint = 0;
 var trigger_offset: c.gint = 0;
 var lfo_offset: c.gint = 0;
 
-const VALUE_CHANGED = 0;
-const VALUE_ADDED = 1;
-const VALUE_REMOVED = 2;
-var signals: [3]c.guint = .{ 0, 0, 0 };
-
 const Series = extern struct {
     sequence: ?*c.GSequence,
     count: usize,
     cache: *c.gboolean,
 };
 
-const TimedStore = extern struct {
-    object: *Timed,
-    lock: *c.GMutex,
-    sequence: *?*c.GSequence,
-    count: *c.gint,
-    cache: *c.gboolean,
-    changed: c.guint,
-    added: c.guint,
-    removed: c.guint,
-};
-
-extern fn sinty_controller_set_point(*const TimedStore, u64, f64) void;
-extern fn sinty_controller_set_list(*const TimedStore, [*c]const c.GSList) c.gboolean;
-extern fn sinty_controller_unset_point(*const TimedStore, u64) c.gboolean;
-extern fn sinty_controller_clear_locked(*const TimedStore) void;
-extern fn sinty_controller_clear_points(*const TimedStore) void;
-extern fn sinty_controller_get_all(*const TimedStore) [*c]c.GList;
-extern fn sinty_controller_list_points(*const TimedStore, [*c]c.gsize) [*c]c.GstTimedValue;
-extern fn sinty_controller_find_point(?*c.GSequence, u64) ?*c.GSequenceIter;
+extern fn sinty_controller_reset_timed_points(*Timed) void;
 extern fn sinty_controller_interpolate_sample(*const Series, c.gint, u64, [*c]f64) c.gboolean;
 extern fn sinty_controller_interpolate_array(*const Series, c.gint, u64, u64, c.guint, [*c]f64, f64) c.gboolean;
 extern fn sinty_controller_trigger_sample(?*c.GSequence, i64, u64, [*c]f64, f64) c.gboolean;
@@ -57,91 +33,18 @@ extern fn sinty_controller_lfo_array(c.gint, *Lfo, *c.GMutex, *const LfoPriv, u6
 
 extern fn gst_interpolation_mode_get_type() c.GType;
 extern fn gst_lfo_waveform_get_type() c.GType;
-extern fn gst_timed_value_control_source_get_type() c.GType;
 extern fn sinty_controller_install_interpolation_properties(*c.GObjectClass, c.GType) void;
 extern fn sinty_controller_install_trigger_properties(*c.GObjectClass) void;
 extern fn sinty_controller_install_lfo_properties(*c.GObjectClass, c.GType) void;
-
-fn isTimed(p: anytype) bool {
-    return gtype.instanceOf(p, gst_timed_value_control_source_get_type());
-}
 
 fn src(s: *Timed) *Source {
     return @ptrCast(s);
 }
 
-fn timedStore(s: *Timed) TimedStore {
-    return .{
-        .object = s,
-        .lock = &s.lock,
-        .sequence = &s.values,
-        .count = &s.nvalues,
-        .cache = &s.valid_cache,
-        .changed = signals[VALUE_CHANGED],
-        .added = signals[VALUE_ADDED],
-        .removed = signals[VALUE_REMOVED],
-    };
-}
-
 fn reset(s: *Timed) void {
     src(s).get_value = null;
     src(s).get_value_array = null;
-    const store = timedStore(s);
-    sinty_controller_clear_locked(&store);
-}
-
-pub export fn gst_timed_value_control_source_find_control_point_iter(s: [*c]Timed, ts: c.GstClockTime) ?*c.GSequenceIter {
-    return sinty_controller_find_point(s.*.values, ts);
-}
-
-pub export fn gst_timed_value_control_source_set(s: [*c]Timed, ts: c.GstClockTime, value: c.gdouble) c.gboolean {
-    if (!check.that(isTimed(s), "gst_timed_value_control_source_set", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return 0;
-    if (!check.that(ts != NONE, "gst_timed_value_control_source_set", "GST_CLOCK_TIME_IS_VALID (timestamp)")) return 0;
-    const store = timedStore(s);
-    sinty_controller_set_point(&store, ts, value);
-    return 1;
-}
-
-pub export fn gst_timed_value_control_source_set_from_list(s: [*c]Timed, list: [*c]const c.GSList) c.gboolean {
-    if (!check.that(isTimed(s), "gst_timed_value_control_source_set_from_list", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return 0;
-    const store = timedStore(s);
-    return sinty_controller_set_list(&store, list);
-}
-
-pub export fn gst_timed_value_control_source_unset(s: [*c]Timed, ts: c.GstClockTime) c.gboolean {
-    if (!check.that(isTimed(s), "gst_timed_value_control_source_unset", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return 0;
-    if (!check.that(ts != NONE, "gst_timed_value_control_source_unset", "GST_CLOCK_TIME_IS_VALID (timestamp)")) return 0;
-    const store = timedStore(s);
-    return sinty_controller_unset_point(&store, ts);
-}
-
-pub export fn gst_timed_value_control_source_unset_all(s: [*c]Timed) void {
-    if (!check.that(isTimed(s), "gst_timed_value_control_source_unset_all", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return;
-    const store = timedStore(s);
-    sinty_controller_clear_points(&store);
-}
-
-pub export fn gst_timed_value_control_source_get_all(s: [*c]Timed) [*c]c.GList {
-    if (!check.that(isTimed(s), "gst_timed_value_control_source_get_all", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return null;
-    const store = timedStore(s);
-    return sinty_controller_get_all(&store);
-}
-
-pub export fn gst_timed_value_control_source_list_control_points(s: [*c]Timed, n: [*c]c.gsize) [*c]c.GstTimedValue {
-    if (!check.that(isTimed(s), "gst_timed_value_control_source_list_control_points", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return null;
-    if (!check.that(n != null, "gst_timed_value_control_source_list_control_points", "n_control_points != NULL")) return null;
-    const store = timedStore(s);
-    return sinty_controller_list_points(&store, n);
-}
-
-pub export fn gst_timed_value_control_source_get_count(s: [*c]Timed) c.gint {
-    if (!check.that(isTimed(s), "gst_timed_value_control_source_get_count", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return 0;
-    return s.*.nvalues;
-}
-
-pub export fn gst_timed_value_control_invalidate_cache(s: [*c]Timed) void {
-    if (!check.that(isTimed(s), "gst_timed_value_control_invalidate_cache", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return;
-    s.*.valid_cache = 0;
+    sinty_controller_reset_timed_points(s);
 }
 
 pub export fn sinty_controller_timed_instance_init(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
@@ -158,13 +61,13 @@ fn timedFinalize(o: [*c]c.GObject) callconv(.c) void {
     timed_parent.?.finalize.?(o);
 }
 
-extern fn sinty_controller_register_timed_signals(c.GType, *[3]c.guint) void;
+extern fn sinty_controller_register_timed_signals(c.GType) void;
 
 pub export fn sinty_controller_timed_class_init(k: c.gpointer, _: c.gpointer) callconv(.c) void {
     timed_parent = @ptrCast(@alignCast(c.g_type_class_peek_parent(k)));
     const gc: *c.GObjectClass = @ptrCast(@alignCast(k));
     const t = @as(*c.GTypeClass, @ptrCast(@alignCast(k))).g_type;
-    sinty_controller_register_timed_signals(t, &signals);
+    sinty_controller_register_timed_signals(t);
     gc.finalize = timedFinalize;
 }
 

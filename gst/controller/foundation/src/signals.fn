@@ -18,6 +18,7 @@ extern c fn registerSignal(
 ) u32 as g_signal_newv
 
 extern c fn boxedPointType() usize as gst_control_point_get_type
+extern c fn timedSignalStorage() *u32 as sinty_controller_timed_signal_storage
 
 fn pointSignal(name *const u8, typ usize, pointType usize) u32 {
     // SAFETY: the argument is a single GType and the signal uses GLib's default handlers.
@@ -31,10 +32,11 @@ fn pointSignal(name *const u8, typ usize, pointType usize) u32 {
     }
 }
 
-extern c fn RegisterTimedSignals(typ usize, ids *u32)
+extern c fn RegisterTimedSignals(typ usize)
     void as sinty_controller_register_timed_signals {
     // SAFETY: class initialization supplies three signal slots with static lifetime.
     unsafe {
+        const ids = timedSignalStorage()
         const point = boxedPointType()
         *ids = pointSignal(cString("value-changed"), typ, point)
         *(ids + 1) = pointSignal(cString("value-added"), typ, point)

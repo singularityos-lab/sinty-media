@@ -94,10 +94,12 @@ GstControlPoint *sinty_controller_allocate_point(void)
 	return g_new0(GstControlPoint, 1);
 }
 
+static guint timed_signal_ids[3];
+
 void sinty_controller_emit_point(GstTimedValueControlSource *source, guint signal,
 				GstControlPoint *point)
 {
-	g_signal_emit(source, signal, 0, point);
+	g_signal_emit(source, timed_signal_ids[signal], 0, point);
 }
 
 _Static_assert(offsetof(GstTimedValue, value) == 8, "timed value layout");
@@ -108,4 +110,43 @@ _Static_assert(offsetof(GQueue, length) == sizeof(gpointer) * 2, "GQueue length"
 const GSList *sinty_controller_list_next(const GSList *list)
 {
 	return list->next;
+}
+
+typedef struct {
+	GstTimedValueControlSource *object;
+	GMutex *lock;
+	GSequence **sequence;
+	gint *count;
+	gboolean *cache;
+} TimedStore;
+
+guint *sinty_controller_timed_signal_storage(void)
+{
+	return timed_signal_ids;
+}
+
+void sinty_controller_timed_store(GstTimedValueControlSource *source, TimedStore *store)
+{
+	*store = (TimedStore) {
+		.object = source,
+		.lock = &source->lock,
+		.sequence = &source->values,
+		.count = &source->nvalues,
+		.cache = &source->valid_cache,
+	};
+}
+
+GSequence *sinty_controller_timed_sequence(GstTimedValueControlSource *source)
+{
+	return source->values;
+}
+
+gint sinty_controller_timed_count(GstTimedValueControlSource *source)
+{
+	return source->nvalues;
+}
+
+gboolean *sinty_controller_timed_cache(GstTimedValueControlSource *source)
+{
+	return &source->valid_cache;
 }

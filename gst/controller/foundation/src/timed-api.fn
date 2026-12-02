@@ -1,0 +1,142 @@
+package sinty.controller
+
+extern c fn readTimedStore(source *void, &store TimedStore) void
+    as sinty_controller_timed_store
+extern c fn timedSequence(source *void) *void as sinty_controller_timed_sequence
+extern c fn timedCount(source *void) i32 as sinty_controller_timed_count
+extern c fn timedCache(source *void) *i32 as sinty_controller_timed_cache
+
+fn sourceStore(source *void) TimedStore {
+    // SAFETY: the source owns ABI storage for the returned projection.
+    unsafe {
+        var store = TimedStore {
+            Object = source Lock = null<*void>() Sequence = null<**void>()
+            Count = null<*i32>() Cache = null<*i32>()
+        }
+        readTimedStore(source, &store)
+        return store
+    }
+}
+
+fn timedWarning(caller *const u8, expression *const u8) void {
+    // SAFETY: both strings are process-lifetime diagnostic literals.
+    unsafe { warnPrecondition(cString("GStreamer-Controller"), caller, expression) }
+}
+
+fn checkTimed(source *void, caller *const u8) bool {
+    // SAFETY: a non-null input is a GType instance supplied by the caller.
+    unsafe {
+        const typ = timedType()
+        if !isNull(source) && isObjectType(source, typ) != 0 return true
+        timedWarning(caller, cString("GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)"))
+        return false
+    }
+}
+
+extern c fn FindTimedPoint(source *void, time u64) *void
+    as gst_timed_value_control_source_find_control_point_iter {
+    // SAFETY: the low-level iterator API borrows a source locked by its caller.
+    unsafe { return FindPoint(timedSequence(source), time) }
+}
+
+extern c fn SetTimedPoint(source *void, time u64, value f64) i32
+    as gst_timed_value_control_source_set {
+    // SAFETY: the public source and timestamp checks precede native layout access.
+    unsafe {
+        const caller = cString("gst_timed_value_control_source_set")
+        const typ = timedType()
+        if isNull(source) || isObjectType(source, typ) == 0 {
+            timedWarning(caller, cString("GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)"))
+            return 0
+        }
+        if time == 18446744073709551615 {
+            timedWarning(caller, cString("GST_CLOCK_TIME_IS_VALID (timestamp)"))
+            return 0
+        }
+        updatePoint(sourceStore(source), time, value)
+        return 1
+    }
+}
+
+extern c fn SetTimedList(source *void, list *const ValueNode) i32
+    as gst_timed_value_control_source_set_from_list {
+    // SAFETY: the validated source is live while the list is read by the caller's contract.
+    unsafe {
+        if !checkTimed(source, cString("gst_timed_value_control_source_set_from_list")) return 0
+        return setControllerList(sourceStore(source), list)
+    }
+}
+
+extern c fn UnsetTimedPoint(source *void, time u64) i32
+    as gst_timed_value_control_source_unset {
+    // SAFETY: source and timestamp are checked before removing the point.
+    unsafe {
+        const caller = cString("gst_timed_value_control_source_unset")
+        const typ = timedType()
+        if isNull(source) || isObjectType(source, typ) == 0 {
+            timedWarning(caller, cString("GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)"))
+            return 0
+        }
+        if time == 18446744073709551615 {
+            timedWarning(caller, cString("GST_CLOCK_TIME_IS_VALID (timestamp)"))
+            return 0
+        }
+        return unsetControllerPoint(sourceStore(source), time)
+    }
+}
+
+extern c fn ClearTimedPoints(source *void) void as gst_timed_value_control_source_unset_all {
+    // SAFETY: a valid source owns its sequence until this call returns.
+    unsafe {
+        if checkTimed(source, cString("gst_timed_value_control_source_unset_all")) {
+            clearControllerPoints(sourceStore(source))
+        }
+    }
+}
+
+extern c fn AllTimedPoints(source *void) *void as gst_timed_value_control_source_get_all {
+    // SAFETY: the returned list owns its nodes and borrows the source's entries.
+    unsafe {
+        if !checkTimed(source, cString("gst_timed_value_control_source_get_all")) {
+            return null<*void>()
+        }
+        return allControllerPoints(sourceStore(source))
+    }
+}
+
+extern c fn ListTimedPoints(source *void, count *usize) *TimedValue
+    as gst_timed_value_control_source_list_control_points {
+    // SAFETY: the source and snapshot output are checked before use.
+    unsafe {
+        const caller = cString("gst_timed_value_control_source_list_control_points")
+        if !checkTimed(source, caller) return null<*TimedValue>()
+        if isNull(count) {
+            timedWarning(caller, cString("n_control_points != NULL"))
+            return null<*TimedValue>()
+        }
+        return listControllerPoints(sourceStore(source), count)
+    }
+}
+
+extern c fn CountTimedPoints(source *void) i32 as gst_timed_value_control_source_get_count {
+    // SAFETY: the count belongs to a validated, live source.
+    unsafe {
+        if !checkTimed(source, cString("gst_timed_value_control_source_get_count")) return 0
+        return timedCount(source)
+    }
+}
+
+extern c fn InvalidateTimedCache(source *void) void
+    as gst_timed_value_control_invalidate_cache {
+    // SAFETY: the cache slot belongs to a validated, live source.
+    unsafe {
+        if !checkTimed(source, cString("gst_timed_value_control_invalidate_cache")) return
+        const cache = timedCache(source)
+        *cache = 0
+    }
+}
+
+extern c fn ResetTimedPoints(source *void) void as sinty_controller_reset_timed_points {
+    // SAFETY: the instance finalizer already holds the source lock.
+    unsafe { clearLocked(sourceStore(source)) }
+}

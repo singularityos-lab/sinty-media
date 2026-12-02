@@ -169,8 +169,8 @@ pub fn build(b: *std.Build) void {
         "src/binding-types.fn", "src/binding-values.fn",
         "src/boxed-point.fn", "src/configure.fn", "src/constructors.fn",
         "src/conversion.fn", "src/direct.fn", "src/enums.fn", "src/lfo-properties.fn", "src/math.fn",
-        "src/points.fn",
-        "src/properties.fn", "src/proxy.fn", "src/sampling.fn", "src/signals.fn", "src/source-types.fn", "src/spline.fn",
+        "src/points.fn", "src/properties.fn", "src/proxy.fn", "src/sampling.fn",
+        "src/signals.fn", "src/source-types.fn", "src/spline.fn", "src/timed-api.fn",
     };
     for (controller_inputs) |file|
         controller_build.addFileInput(b.path(b.pathJoin(&.{ controller_path, file })));

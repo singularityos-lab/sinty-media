@@ -12,9 +12,6 @@ struct InterpolationSetup {
     Callbacks *SourceCallbacks
 }
 
-extern c fn invalidateTimedCache(source *void) void
-    as gst_timed_value_control_invalidate_cache
-
 extern c fn ConfigureInterpolation(
     setup *const InterpolationSetup,
     choices *const SourceCallbacks,
@@ -29,7 +26,7 @@ extern c fn ConfigureInterpolation(
         const callbacks = *(choices + index)
         lockPoints(state.Lock)
         *state.Callbacks = callbacks
-        invalidateTimedCache(state.Object)
+        InvalidateTimedCache(state.Object)
         *state.Mode = selected
         unlockController(state.Lock)
     }
