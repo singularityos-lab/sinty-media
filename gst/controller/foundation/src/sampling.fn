@@ -1,0 +1,280 @@
+package sinty.controller
+
+struct Series {
+    Sequence *void
+    Count usize
+    Cache *i32
+}
+
+struct Segment {
+    Left *ControlPoint
+    Right *ControlPoint
+    Next u64
+    Iterator *void
+    Slope f64 = 0.0
+}
+
+extern c fn sequenceSearch(
+    sequence *void,
+    time u64,
+    compare extern c fn(*const ControlPoint, *const u64, *void) i32
+) *void as sinty_controller_search
+extern c fn sequenceIsBegin(iterator *void) i32 as g_sequence_iter_is_begin
+extern c fn sequencePrev(iterator *void) *void as g_sequence_iter_prev
+
+extern c fn CompareTime(point *const ControlPoint, time *const u64, user *void)
+    i32 as sinty_controller_compare_time {
+    discard user
+    // SAFETY: g_sequence_search lends both the point and the search timestamp.
+    unsafe {
+        if (*point).Time < *time return -1
+        if (*point).Time == *time return 0
+    }
+    1
+}
+
+extern c fn FindPoint(sequence *void, time u64) *void as sinty_controller_find_point {
+    // SAFETY: the source keeps the sequence live throughout the search.
+    unsafe {
+        if isNull(sequence) return null<*void>()
+        const it = sequenceSearch(sequence, time, CompareTime)
+        if sequenceIsBegin(it) != 0 return null<*void>()
+        return sequencePrev(it)
+    }
+}
+
+fn successor(sequence *void, previous *void) *void {
+    // SAFETY: the source lock protects the sequence and all its iterators.
+    unsafe {
+        if !isNull(previous) return sequenceNext(previous)
+        if !isNull(sequence) return sequenceBegin(sequence)
+        return null<*void>()
+    }
+}
+
+fn makeSegment(left *ControlPoint, next *void, mode i32) Segment {
+    // SAFETY: the source lock protects both the previous and next point.
+    unsafe {
+        if isNull(next) || sequenceEnd(next) != 0 {
+            return Segment { Left = left Right = null<*ControlPoint>()
+                Next = 18446744073709551615 Iterator = null<*void>() }
+        }
+        const right = sequencePoint(next)
+        var span = Segment { Left = left Right = right Next = (*right).Time Iterator = next }
+        if mode == 1 && !isNull(left) {
+            span.Slope = ((*right).Value - (*left).Value) /
+                timeDifference((*right).Time, (*left).Time)
+        }
+        return span
+    }
+}
+
+fn segmentAfter(sequence *void, time u64, mode i32) Segment {
+    // SAFETY: while locked, iterator data points to live control points.
+    unsafe {
+        const it = FindPoint(sequence, time)
+        const left = if isNull(it) { null<*ControlPoint>() } else { sequencePoint(it) }
+        return makeSegment(left, successor(sequence, it), mode)
+    }
+}
+
+fn advanceSegment(sequence *void, time u64, mode i32, previous Segment) Segment {
+    // SAFETY: the next iterator remains valid while the sequence is locked.
+    unsafe {
+        if !isNull(previous.Iterator) {
+            const next = sequenceNext(previous.Iterator)
+            const span = makeSegment(previous.Right, next, mode)
+            if time < span.Next return span
+        }
+        return segmentAfter(sequence, time, mode)
+    }
+}
+
+fn cacheSegment(series *const Series, mode i32) void {
+    // SAFETY: the caller holds the lock for the sequence and its cache flag.
+    unsafe {
+        const ready = (*series).Cache
+        if *ready != 0 return
+        if mode == 2 {
+            CacheCubic((*series).Sequence, (*series).Count)
+        } else {
+            CacheMonotonic((*series).Sequence, (*series).Count)
+        }
+        *ready = 1
+    }
+}
+
+enum Interpolation {
+    Mode(i32)
+}
+
+fn interpolate(series *const Series, mode i32, span Segment, time u64) f64 {
+    // SAFETY: callers check the left point before evaluating a segment.
+    unsafe {
+        const left = span.Left
+        const right = span.Right
+        return match Interpolation.Mode(mode) {
+            Mode(0): (*left).Value
+            Mode(1): {
+                const first = (*left).Value
+                if isNull(right) return first
+                first + timeDifference(time, (*left).Time) * span.Slope
+            }
+            Mode(2): {
+                cacheSegment(series, mode)
+                CubicControl(left, right, time)
+            }
+            _: {
+                cacheSegment(series, mode)
+                MonotonicControl(left, right, time)
+            }
+        }
+    }
+}
+
+extern c fn InterpolateSample(
+    series *const Series,
+    mode i32,
+    time u64,
+    value *f64
+) i32 as sinty_controller_interpolate_sample {
+    // SAFETY: the locked series and output remain valid through the callback.
+    unsafe {
+        if mode == 0 {
+            const it = FindPoint((*series).Sequence, time)
+            if isNull(it) return 0
+            const point = sequencePoint(it)
+            *value = (*point).Value
+            return 1
+        }
+        const span = segmentAfter((*series).Sequence, time, mode)
+        if isNull(span.Left) return 0
+        *value = interpolate(series, mode, span, time)
+    }
+    1
+}
+
+fn arrayValue(mode i32, span Segment, time u64) f64 {
+    // SAFETY: the caller checked the current point while holding the source lock.
+    unsafe {
+        if mode == 0 return (*span.Left).Value
+        if mode == 1 && isNull(span.Right) return (*span.Left).Value
+        if mode == 1 return (*span.Left).Value + timeDifference(time, (*span.Left).Time) *
+            span.Slope
+        if mode == 2 return CubicControl(span.Left, span.Right, time)
+        return MonotonicControl(span.Left, span.Right, time)
+    }
+}
+
+fn nextArraySegment(series *const Series, time u64, mode i32, previous Segment) Segment {
+    // SAFETY: both the sequence and the cache flag are locked by the caller.
+    unsafe {
+        const span = advanceSegment((*series).Sequence, time, mode, previous)
+        if mode >= 2 && !isNull(span.Left) { cacheSegment(series, mode) }
+        return span
+    }
+}
+
+extern c fn InterpolateArray(
+    series *const Series,
+    mode i32,
+    first u64,
+    interval u64,
+    count u32,
+    values *f64,
+    missing f64
+) i32 as sinty_controller_interpolate_array {
+    // SAFETY: the caller holds the series lock and provides count sample slots.
+    unsafe {
+        var span = Segment {
+            Left = null<*ControlPoint>() Right = null<*ControlPoint>()
+            Next = 0 Iterator = null<*void>()
+        }
+        var time = first
+        var filled i32 = 0
+        var i usize = 0
+        const n = usize.From(count)
+        while i < n {
+            if time >= span.Next { span = nextArraySegment(series, time, mode, span) }
+            const output = values + i
+            if isNull(span.Left) {
+                *output = missing
+            } else {
+                *output = arrayValue(mode, span, time)
+                filled = 1
+            }
+            time = wrapSum(time, interval)
+            i += 1
+        }
+        return filled
+    }
+}
+
+fn triggerInSegment(span Segment, time u64, tolerance i64, missing f64) f64 {
+    // SAFETY: the series lock protects the selected point and its successor.
+    unsafe {
+        const first = span.Left
+        if signedTimeDelta(time, (*first).Time) <= tolerance return (*first).Value
+        const second = span.Right
+        if isNull(second) return missing
+        if signedTimeDelta((*second).Time, time) <= tolerance return (*second).Value
+        return missing
+    }
+}
+
+extern c fn TriggerSample(
+    sequence *void,
+    tolerance i64,
+    time u64,
+    value *f64,
+    missing f64
+) i32 as sinty_controller_trigger_sample {
+    // SAFETY: the caller provides a locked sequence and one output slot.
+    unsafe {
+        const it = FindPoint(sequence, time)
+        if isNull(it) return 0
+        const sample = TriggerControl(it, time, tolerance, missing)
+        *value = sample
+        return 1 if sample == sample else 0
+    }
+}
+
+extern c fn TriggerArray(
+    sequence *void,
+    tolerance i64,
+    first u64,
+    interval u64,
+    count u32,
+    values *f64,
+    missing f64
+) i32 as sinty_controller_trigger_array {
+    // SAFETY: the caller holds the sequence lock and provides count sample slots.
+    unsafe {
+        var time = first
+        var span = Segment {
+            Left = null<*ControlPoint>() Right = null<*ControlPoint>()
+            Next = 0 Iterator = null<*void>()
+        }
+        var triggered = false
+        var filled i32 = 0
+        var i usize = 0
+        const n = usize.From(count)
+        while i < n {
+            var sample = missing
+            const due = time >= span.Next
+            if due { span = advanceSegment(sequence, time, 0, span) }
+            const evaluate = due || triggered
+            if evaluate && isNull(span.Left) return 0
+            if evaluate {
+                sample = triggerInSegment(span, time, tolerance, missing)
+                filled = 1 if sample == sample else filled
+                triggered = due
+            }
+            const output = values + i
+            *output = sample
+            time = wrapSum(time, interval)
+            i += 1
+        }
+        return filled
+    }
+}

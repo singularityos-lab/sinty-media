@@ -107,8 +107,9 @@ struct LfoState {
     Offset f64
 }
 
-extern c fn beginControllerSample(object *void, lock *void, time u64) void
-    as sinty_controller_begin_sample
+extern c fn beginSampleNative() extern c fn(*void, *void, u64) void
+    as sinty_controller_sample_begin
+extern c fn endSampleNative() extern c fn(*void) void as sinty_controller_sample_end
 extern c fn unlockController(lock *void) void as g_mutex_unlock
 
 fn lfoWave(
@@ -164,13 +165,16 @@ extern c fn LfoArray(
     const n = usize.From(count)
     // SAFETY: the caller provides count sample slots.
     unsafe {
+        if n == 0 return 1
         const sine = controllerSine()
+        const begin = beginSampleNative()
+        const end = endSampleNative()
         while i < n {
             const output = values + i
-            beginControllerSample(object, lock, time)
+            begin(object, lock, time)
             *output = lfoWave(wave, time, (*state).Shift, (*state).Period,
                 (*state).Frequency, (*state).Amplitude, (*state).Offset, sine)
-            unlockController(lock)
+            end(lock)
             time = wrapSum(time, interval)
             i += 1
         }

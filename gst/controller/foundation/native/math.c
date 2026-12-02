@@ -41,8 +41,61 @@ uint64_t sinty_controller_truncate_time(double value)
 	return (uint64_t)value;
 }
 
-void sinty_controller_begin_sample(GstObject *object, GMutex *mutex, GstClockTime time)
+static void begin_sample(GstObject *object, GMutex *mutex, GstClockTime time)
 {
 	gst_object_sync_values(object, time);
 	g_mutex_lock(mutex);
+}
+
+void (*sinty_controller_sample_begin(void))(GstObject *, GMutex *, GstClockTime)
+{
+	return begin_sample;
+}
+
+void (*sinty_controller_sample_end(void))(GMutex *)
+{
+	return g_mutex_unlock;
+}
+
+GSequenceIter *sinty_controller_search(GSequence *sequence, GstClockTime time,
+				     GCompareDataFunc compare)
+{
+	return g_sequence_search(sequence, &time, compare, NULL);
+}
+
+GSequenceIter *sinty_controller_lookup(GSequence *sequence, GstClockTime time,
+				     GCompareDataFunc compare)
+{
+	return g_sequence_lookup(sequence, &time, compare, NULL);
+}
+
+static void release_point(gpointer point)
+{
+	gst_control_point_free(point);
+}
+
+GSequence *sinty_controller_sequence_new(void)
+{
+	return g_sequence_new(release_point);
+}
+
+GstControlPoint *sinty_controller_allocate_point(void)
+{
+	return g_new0(GstControlPoint, 1);
+}
+
+void sinty_controller_emit_point(GstTimedValueControlSource *source, guint signal,
+				GstControlPoint *point)
+{
+	g_signal_emit(source, signal, 0, point);
+}
+
+_Static_assert(offsetof(GstTimedValue, value) == 8, "timed value layout");
+_Static_assert(sizeof(GstTimedValue) == 16, "timed value size");
+_Static_assert(offsetof(GSList, next) == sizeof(gpointer), "GSList next");
+_Static_assert(offsetof(GQueue, length) == sizeof(gpointer) * 2, "GQueue length");
+
+const GSList *sinty_controller_list_next(const GSList *list)
+{
+	return list->next;
 }

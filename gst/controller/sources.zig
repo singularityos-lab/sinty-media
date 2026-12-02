@@ -32,15 +32,38 @@ const VALUE_ADDED = 1;
 const VALUE_REMOVED = 2;
 var signals: [3]c.guint = .{ 0, 0, 0 };
 
-extern fn sinty_controller_linear(u64, f64, u64, f64, u64) f64;
-extern fn sinty_controller_cubic(*const Point, ?*const Point, u64) f64;
-extern fn sinty_controller_monotonic(*const Point, ?*const Point, u64) f64;
-extern fn sinty_controller_cache_cubic(?*c.GSequence, usize) void;
-extern fn sinty_controller_cache_monotonic(?*c.GSequence, usize) void;
+const Series = extern struct {
+    sequence: ?*c.GSequence,
+    count: usize,
+    cache: *c.gboolean,
+};
+
+const TimedStore = extern struct {
+    object: *Timed,
+    lock: *c.GMutex,
+    sequence: *?*c.GSequence,
+    count: *c.gint,
+    cache: *c.gboolean,
+    changed: c.guint,
+    added: c.guint,
+    removed: c.guint,
+};
+
+extern fn sinty_controller_set_point(*const TimedStore, u64, f64) void;
+extern fn sinty_controller_set_list(*const TimedStore, [*c]const c.GSList) c.gboolean;
+extern fn sinty_controller_unset_point(*const TimedStore, u64) c.gboolean;
+extern fn sinty_controller_clear_locked(*const TimedStore) void;
+extern fn sinty_controller_clear_points(*const TimedStore) void;
+extern fn sinty_controller_get_all(*const TimedStore) [*c]c.GList;
+extern fn sinty_controller_list_points(*const TimedStore, [*c]c.gsize) [*c]c.GstTimedValue;
+extern fn sinty_controller_find_point(?*c.GSequence, u64) ?*c.GSequenceIter;
+extern fn sinty_controller_interpolate_sample(*const Series, c.gint, u64, [*c]f64) c.gboolean;
+extern fn sinty_controller_interpolate_array(*const Series, c.gint, u64, u64, c.guint, [*c]f64, f64) c.gboolean;
+extern fn sinty_controller_trigger_sample(?*c.GSequence, i64, u64, [*c]f64, f64) c.gboolean;
+extern fn sinty_controller_trigger_array(?*c.GSequence, i64, u64, u64, c.guint, [*c]f64, f64) c.gboolean;
 extern fn sinty_controller_lfo_sample(c.gint, *Lfo, *c.GMutex, *const LfoPriv, u64, [*c]f64) c.gboolean;
 extern fn sinty_controller_lfo_array(c.gint, *Lfo, *c.GMutex, *const LfoPriv, u64, u64, c.guint, [*c]f64) c.gboolean;
 extern fn sinty_controller_lfo_period(f64) u64;
-extern fn sinty_controller_trigger(*c.GSequenceIter, u64, i64, f64) f64;
 
 pub export fn gst_control_point_free(cp: [*c]Point) void {
     if (!check.that(cp != null, "gst_control_point_free", "cp")) return;
@@ -106,159 +129,68 @@ fn src(s: *Timed) *Source {
     return @ptrCast(s);
 }
 
+fn timedStore(s: *Timed) TimedStore {
+    return .{
+        .object = s,
+        .lock = &s.lock,
+        .sequence = &s.values,
+        .count = &s.nvalues,
+        .cache = &s.valid_cache,
+        .changed = signals[VALUE_CHANGED],
+        .added = signals[VALUE_ADDED],
+        .removed = signals[VALUE_REMOVED],
+    };
+}
+
 fn reset(s: *Timed) void {
     src(s).get_value = null;
     src(s).get_value_array = null;
-    if (s.values) |v| c.g_sequence_free(v);
-    s.values = null;
-    s.nvalues = 0;
-    s.valid_cache = 0;
-}
-
-fn order(a: u64, b: u64) c.gint {
-    return if (a < b) -1 else if (a == b) 0 else 1;
-}
-
-fn comparePoints(a: c.gconstpointer, b: c.gconstpointer, _: c.gpointer) callconv(.c) c.gint {
-    const x: *const Point = @ptrCast(@alignCast(a));
-    const y: *const Point = @ptrCast(@alignCast(b));
-    return order(x.timestamp, y.timestamp);
-}
-
-fn findPoint(a: c.gconstpointer, b: c.gconstpointer, _: c.gpointer) callconv(.c) c.gint {
-    const x: *const Point = @ptrCast(@alignCast(a));
-    const t: *const u64 = @ptrCast(@alignCast(b));
-    return order(x.timestamp, t.*);
-}
-
-fn point(it: ?*c.GSequenceIter) *Point {
-    return @ptrCast(@alignCast(c.g_sequence_get(it)));
-}
-
-fn setInternal(s: *Timed, ts: u64, value: f64) void {
-    c.g_mutex_lock(&s.lock);
-    var t = ts;
-    if (s.values != null) {
-        const it = c.g_sequence_lookup(s.values, &t, findPoint, null);
-        if (it != null) {
-            const cp = point(it);
-            cp.value = value;
-            c.g_mutex_unlock(&s.lock);
-            c.g_signal_emit(s, signals[VALUE_CHANGED], 0, cp);
-            s.valid_cache = 0;
-            return;
-        }
-    } else s.values = c.g_sequence_new(freeBoxed);
-    const cp: *Point = @ptrCast(@alignCast(c.g_malloc0(@sizeOf(Point))));
-    cp.timestamp = ts;
-    cp.value = value;
-    _ = c.g_sequence_insert_sorted(s.values, cp, comparePoints, null);
-    s.nvalues += 1;
-    c.g_mutex_unlock(&s.lock);
-    c.g_signal_emit(s, signals[VALUE_ADDED], 0, cp);
-    s.valid_cache = 0;
+    const store = timedStore(s);
+    sinty_controller_clear_locked(&store);
 }
 
 pub export fn gst_timed_value_control_source_find_control_point_iter(s: [*c]Timed, ts: c.GstClockTime) ?*c.GSequenceIter {
-    if (s.*.values == null) return null;
-    var t = ts;
-    const it = c.g_sequence_search(s.*.values, &t, findPoint, null);
-    if (c.g_sequence_iter_is_begin(it) != 0) return null;
-    return c.g_sequence_iter_prev(it);
+    return sinty_controller_find_point(s.*.values, ts);
 }
 
 pub export fn gst_timed_value_control_source_set(s: [*c]Timed, ts: c.GstClockTime, value: c.gdouble) c.gboolean {
     if (!check.that(isTimed(s), "gst_timed_value_control_source_set", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return 0;
     if (!check.that(ts != NONE, "gst_timed_value_control_source_set", "GST_CLOCK_TIME_IS_VALID (timestamp)")) return 0;
-    setInternal(s, ts, value);
+    const store = timedStore(s);
+    sinty_controller_set_point(&store, ts, value);
     return 1;
 }
 
 pub export fn gst_timed_value_control_source_set_from_list(s: [*c]Timed, list: [*c]const c.GSList) c.gboolean {
     if (!check.that(isTimed(s), "gst_timed_value_control_source_set_from_list", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return 0;
-    var res: c.gboolean = 0;
-    var n = list;
-    while (n != null) : (n = n.*.next) {
-        const tv: *c.GstTimedValue = @ptrCast(@alignCast(n.*.data));
-        if (tv.timestamp != NONE) {
-            setInternal(s, tv.timestamp, tv.value);
-            res = 1;
-        }
-    }
-    return res;
+    const store = timedStore(s);
+    return sinty_controller_set_list(&store, list);
 }
 
 pub export fn gst_timed_value_control_source_unset(s: [*c]Timed, ts: c.GstClockTime) c.gboolean {
     if (!check.that(isTimed(s), "gst_timed_value_control_source_unset", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return 0;
     if (!check.that(ts != NONE, "gst_timed_value_control_source_unset", "GST_CLOCK_TIME_IS_VALID (timestamp)")) return 0;
-    var res: c.gboolean = 0;
-    var cp: ?*Point = null;
-    var t = ts;
-    c.g_mutex_lock(&s.*.lock);
-    if (s.*.values != null) {
-        const it = c.g_sequence_lookup(s.*.values, &t, findPoint, null);
-        if (it != null) {
-            cp = gst_control_point_copy(point(it));
-            c.g_sequence_remove(it);
-            s.*.nvalues -= 1;
-            s.*.valid_cache = 0;
-            res = 1;
-        }
-    }
-    c.g_mutex_unlock(&s.*.lock);
-    if (cp) |p| {
-        c.g_signal_emit(s, signals[VALUE_REMOVED], 0, p);
-        c.g_free(p);
-    }
-    return res;
+    const store = timedStore(s);
+    return sinty_controller_unset_point(&store, ts);
 }
 
 pub export fn gst_timed_value_control_source_unset_all(s: [*c]Timed) void {
     if (!check.that(isTimed(s), "gst_timed_value_control_source_unset_all", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return;
-    c.g_mutex_lock(&s.*.lock);
-    if (s.*.values) |v| c.g_sequence_free(v);
-    s.*.values = null;
-    s.*.nvalues = 0;
-    s.*.valid_cache = 0;
-    c.g_mutex_unlock(&s.*.lock);
-}
-
-fn appendPoint(p: c.gpointer, q: c.gpointer) callconv(.c) void {
-    c.g_queue_push_tail(@ptrCast(@alignCast(q)), p);
+    const store = timedStore(s);
+    sinty_controller_clear_points(&store);
 }
 
 pub export fn gst_timed_value_control_source_get_all(s: [*c]Timed) [*c]c.GList {
     if (!check.that(isTimed(s), "gst_timed_value_control_source_get_all", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return null;
-    var q = std.mem.zeroes(c.GQueue);
-    c.g_mutex_lock(&s.*.lock);
-    if (s.*.values != null) c.g_sequence_foreach(s.*.values, appendPoint, &q);
-    c.g_mutex_unlock(&s.*.lock);
-    return q.head;
-}
-
-const Fill = struct { arr: [*]c.GstTimedValue, i: usize };
-
-fn fillValue(p: c.gpointer, d: c.gpointer) callconv(.c) void {
-    const cp: *Point = @ptrCast(@alignCast(p));
-    const f: *Fill = @ptrCast(@alignCast(d));
-    f.arr[f.i] = .{ .timestamp = cp.timestamp, .value = cp.value };
-    f.i += 1;
+    const store = timedStore(s);
+    return sinty_controller_get_all(&store);
 }
 
 pub export fn gst_timed_value_control_source_list_control_points(s: [*c]Timed, n: [*c]c.gsize) [*c]c.GstTimedValue {
     if (!check.that(isTimed(s), "gst_timed_value_control_source_list_control_points", "GST_IS_TIMED_VALUE_CONTROL_SOURCE (self)")) return null;
     if (!check.that(n != null, "gst_timed_value_control_source_list_control_points", "n_control_points != NULL")) return null;
-    c.g_mutex_lock(&s.*.lock);
-    defer c.g_mutex_unlock(&s.*.lock);
-    if (s.*.values == null or s.*.nvalues == 0) {
-        n.* = 0;
-        return null;
-    }
-    const arr: [*]c.GstTimedValue = @ptrCast(@alignCast(c.g_malloc_n(@intCast(s.*.nvalues), @sizeOf(c.GstTimedValue))));
-    var f = Fill{ .arr = arr, .i = 0 };
-    c.g_sequence_foreach(s.*.values, fillValue, &f);
-    n.* = @intCast(s.*.nvalues);
-    return arr;
+    const store = timedStore(s);
+    return sinty_controller_list_points(&store, n);
 }
 
 pub export fn gst_timed_value_control_source_get_count(s: [*c]Timed) c.gint {
@@ -305,98 +237,30 @@ pub export fn gst_timed_value_control_source_get_type() c.GType {
     }.f);
 }
 
-fn nearest(s: *Timed, ts: u64, cp1: *?*Point, cp2: *?*Point) bool {
-    var it = gst_timed_value_control_source_find_control_point_iter(s, ts) orelse return false;
-    cp1.* = point(it);
-    it = c.g_sequence_iter_next(it) orelse {
-        cp2.* = null;
-        return true;
-    };
-    cp2.* = if (c.g_sequence_iter_is_end(it) == 0) point(it) else null;
-    return true;
-}
-
-fn nearest2(s: *Timed, ts: u64, cp1: *?*Point, cp2: *?*Point, next: *u64) void {
-    cp1.* = null;
-    cp2.* = null;
-    var it2: ?*c.GSequenceIter = null;
-    if (gst_timed_value_control_source_find_control_point_iter(s, ts)) |it1| {
-        cp1.* = point(it1);
-        it2 = c.g_sequence_iter_next(it1);
-    } else if (s.values != null) {
-        it2 = c.g_sequence_get_begin_iter(s.values);
-    }
-    if (it2 != null and c.g_sequence_iter_is_end(it2) == 0) {
-        cp2.* = point(it2);
-        next.* = cp2.*.?.timestamp;
-    } else next.* = NONE;
-}
-
 const Mode = enum { none, linear, cubic, mono };
 
-fn cubic(s: *Timed, cp1: *Point, cp2: ?*Point, ts: u64) f64 {
-    if (s.valid_cache == 0) {
-        sinty_controller_cache_cubic(s.values, @intCast(s.nvalues));
-        s.valid_cache = 1;
-    }
-    return sinty_controller_cubic(cp1, cp2, ts);
+fn series(s: *Timed) Series {
+    return .{ .sequence = s.values, .count = @intCast(s.nvalues), .cache = &s.valid_cache };
 }
 
-fn mono(s: *Timed, cp1: *Point, cp2: ?*Point, ts: u64) f64 {
-    if (s.valid_cache == 0) {
-        sinty_controller_cache_monotonic(s.values, @intCast(s.nvalues));
-        s.valid_cache = 1;
-    }
-    return sinty_controller_monotonic(cp1, cp2, ts);
-}
-
-fn eval(comptime m: Mode, s: *Timed, cp1: *Point, cp2: ?*Point, ts: u64) f64 {
-    return switch (m) {
-        .none => cp1.value,
-        .linear => sinty_controller_linear(cp1.timestamp, cp1.value, if (cp2) |p| p.timestamp else NONE, if (cp2) |p| p.value else 0.0, ts),
-        .cubic => cubic(s, cp1, cp2, ts),
-        .mono => mono(s, cp1, cp2, ts),
-    };
-}
-
-fn Interp(comptime m: Mode) type {
+fn Interp(comptime mode: Mode) type {
     return struct {
         fn get(cs: [*c]Source, ts: c.GstClockTime, value: [*c]c.gdouble) callconv(.c) c.gboolean {
             const s: *Timed = @ptrCast(cs);
-            if ((m == .cubic or m == .mono) and s.nvalues <= 2) return Interp(.linear).get(cs, ts, value);
+            if ((mode == .cubic or mode == .mono) and s.nvalues <= 2) return Interp(.linear).get(cs, ts, value);
             c.g_mutex_lock(&s.lock);
             defer c.g_mutex_unlock(&s.lock);
-            var cp1: ?*Point = null;
-            var cp2: ?*Point = null;
-            if (m == .none) {
-                const it = gst_timed_value_control_source_find_control_point_iter(s, ts) orelse return 0;
-                value.* = point(it).value;
-                return 1;
-            }
-            if (!nearest(s, ts, &cp1, &cp2)) return 0;
-            value.* = eval(m, s, cp1.?, cp2, ts);
-            return 1;
+            const state = series(s);
+            return sinty_controller_interpolate_sample(&state, @intFromEnum(mode), ts, value);
         }
 
-        fn array(cs: [*c]Source, ts0: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.gdouble) callconv(.c) c.gboolean {
+        fn array(cs: [*c]Source, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.gdouble) callconv(.c) c.gboolean {
             const s: *Timed = @ptrCast(cs);
-            if ((m == .cubic or m == .mono) and s.nvalues <= 2) return Interp(.linear).array(cs, ts0, interval, n, values);
+            if ((mode == .cubic or mode == .mono) and s.nvalues <= 2) return Interp(.linear).array(cs, ts, interval, n, values);
             c.g_mutex_lock(&s.lock);
             defer c.g_mutex_unlock(&s.lock);
-            var ret: c.gboolean = 0;
-            var ts = ts0;
-            var next: u64 = 0;
-            var cp1: ?*Point = null;
-            var cp2: ?*Point = null;
-            for (0..n) |i| {
-                if (ts >= next) nearest2(s, ts, &cp1, &cp2, &next);
-                if (cp1) |p| {
-                    values[i] = eval(m, s, p, cp2, ts);
-                    ret = 1;
-                } else values[i] = NAN;
-                ts +%= interval;
-            }
-            return ret;
+            const state = series(s);
+            return sinty_controller_interpolate_array(&state, @intFromEnum(mode), ts, interval, n, values, NAN);
         }
     };
 }
@@ -489,48 +353,18 @@ fn triggerPriv(s: anytype) *TriggerPriv {
     return @ptrCast(@alignCast(p + @as(usize, @bitCast(@as(isize, trigger_offset)))));
 }
 
-fn trigger(s: *Timed, it: *c.GSequenceIter, ts: u64) f64 {
-    return sinty_controller_trigger(it, ts, triggerPriv(s).tolerance, NAN);
-}
-
 fn triggerGet(cs: [*c]Source, ts: c.GstClockTime, value: [*c]c.gdouble) callconv(.c) c.gboolean {
     const s: *Timed = @ptrCast(cs);
     c.g_mutex_lock(&s.lock);
     defer c.g_mutex_unlock(&s.lock);
-    const it = gst_timed_value_control_source_find_control_point_iter(s, ts) orelse return 0;
-    value.* = trigger(s, it, ts);
-    return @intFromBool(!std.math.isNan(value.*));
+    return sinty_controller_trigger_sample(s.values, triggerPriv(s).tolerance, ts, value, NAN);
 }
 
-fn triggerArray(cs: [*c]Source, ts0: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.gdouble) callconv(.c) c.gboolean {
+fn triggerArray(cs: [*c]Source, ts: c.GstClockTime, interval: c.GstClockTime, n: c.guint, values: [*c]c.gdouble) callconv(.c) c.gboolean {
     const s: *Timed = @ptrCast(cs);
     c.g_mutex_lock(&s.lock);
     defer c.g_mutex_unlock(&s.lock);
-    var ret: c.gboolean = 0;
-    var ts = ts0;
-    var next: u64 = 0;
-    var it1: ?*c.GSequenceIter = null;
-    var triggered = false;
-    for (0..n) |i| {
-        var val = NAN;
-        if (ts >= next) {
-            it1 = gst_timed_value_control_source_find_control_point_iter(s, ts);
-            const it2 = if (it1) |x| c.g_sequence_iter_next(x) else if (s.values != null) c.g_sequence_get_begin_iter(s.values) else null;
-            next = if (it2 != null and c.g_sequence_iter_is_end(it2) == 0) point(it2).timestamp else NONE;
-            const x = it1 orelse return 0;
-            val = trigger(s, x, ts);
-            if (!std.math.isNan(val)) ret = 1;
-            triggered = true;
-        } else if (triggered) {
-            const x = it1 orelse return 0;
-            val = trigger(s, x, ts);
-            if (!std.math.isNan(val)) ret = 1;
-            triggered = false;
-        }
-        values[i] = val;
-        ts +%= interval;
-    }
-    return ret;
+    return sinty_controller_trigger_array(s.values, triggerPriv(s).tolerance, ts, interval, n, values, NAN);
 }
 
 fn triggerInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {

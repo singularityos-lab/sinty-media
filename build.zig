@@ -164,7 +164,8 @@ pub fn build(b: *std.Build) void {
     else
         nativeTarget(b, controller_build, target);
     const controller_inputs = [_][]const u8{
-        "Makefile", "foundation.package", "foundation.lock", "src/math.fn", "src/spline.fn",
+        "Makefile", "foundation.package", "foundation.lock", "src/math.fn",
+        "src/points.fn", "src/sampling.fn", "src/spline.fn",
     };
     for (controller_inputs) |file|
         controller_build.addFileInput(b.path(b.pathJoin(&.{ controller_path, file })));

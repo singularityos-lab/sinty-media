@@ -1,0 +1,240 @@
+package sinty.controller
+
+struct TimedStore {
+    Object *void
+    Lock *void
+    Sequence **void
+    Count *i32
+    Cache *i32
+    Changed u32
+    Added u32
+    Removed u32
+}
+
+struct TimedValue {
+    Time u64
+    Value f64
+}
+
+struct ValueNode {
+    Data *const TimedValue
+}
+
+struct PointQueue {
+    Head *void
+    Tail *void
+    Length u32 = 0
+}
+
+extern c fn nextValueNode(list *const ValueNode) *const ValueNode
+    as sinty_controller_list_next
+extern c fn lockPoints(lock *void) void as g_mutex_lock
+extern c fn makePointSequence() *void as sinty_controller_sequence_new
+extern c fn freePoints(sequence *void) void as g_sequence_free
+extern c fn removePoint(iterator *void) void as g_sequence_remove
+extern c fn allocatePoint() *ControlPoint as sinty_controller_allocate_point
+extern c fn duplicatePoint(point *const ControlPoint) *ControlPoint as gst_control_point_copy
+extern c fn releasePoint(point *ControlPoint) void as gst_control_point_free
+extern c fn emitPoint(object *void, signal u32, point *ControlPoint) void
+    as sinty_controller_emit_point
+extern c fn pushPoint(&queue PointQueue, point *ControlPoint) void as g_queue_push_tail
+extern c fn allocateValues(count usize, width usize) *TimedValue as g_malloc_n
+extern c fn lookupPoint(
+    sequence *void,
+    time u64,
+    compare extern c fn(*const ControlPoint, *const u64, *void) i32
+) *void as sinty_controller_lookup
+extern c fn insertPoint(
+    sequence *void,
+    point *ControlPoint,
+    compare extern c fn(*const ControlPoint, *const ControlPoint, *void) i32,
+    user *void
+) *void as g_sequence_insert_sorted
+
+extern c fn ComparePoints(first *const ControlPoint, second *const ControlPoint, user *void)
+    i32 as sinty_controller_compare_points {
+    discard user
+    // SAFETY: the sequence lends both entries to the comparator.
+    unsafe {
+        if (*first).Time < (*second).Time return -1
+        if (*first).Time == (*second).Time return 0
+    }
+    1
+}
+
+fn insertNewPoint(sequence *void, time u64, value f64, count *i32) *ControlPoint {
+    // SAFETY: the sequence owns the newly allocated point after insertion.
+    unsafe {
+        const point = allocatePoint()
+        *point = ControlPoint { Time = time Value = value A = 0.0 B = 0.0 C = 0.0 }
+        discard insertPoint(sequence, point, ComparePoints, null<*void>())
+        *count = *count + 1
+        return point
+    }
+}
+
+fn updatePoint(store *const TimedStore, time u64, value f64) void {
+    // SAFETY: the store borrows a live source and the lock protects its sequence.
+    unsafe {
+        const fields = *store
+        lockPoints(fields.Lock)
+        var sequence = *fields.Sequence
+        var it = null<*void>()
+        if isNull(sequence) {
+            sequence = makePointSequence()
+            *fields.Sequence = sequence
+        } else {
+            it = lookupPoint(sequence, time, CompareTime)
+        }
+        var signal = fields.Changed
+        var point = null<*ControlPoint>()
+        if isNull(it) {
+            point = insertNewPoint(sequence, time, value, fields.Count)
+            signal = fields.Added
+        } else {
+            point = sequencePoint(it)
+            (*point).Value = value
+        }
+        unlockController(fields.Lock)
+        emitPoint(fields.Object, signal, point)
+        const cache = fields.Cache
+        *cache = 0
+    }
+}
+
+extern c fn SetControllerPoint(store *const TimedStore, time u64, value f64)
+    void as sinty_controller_set_point {
+    updatePoint(store, time, value)
+}
+
+extern c fn SetControllerList(store *const TimedStore, list *const ValueNode)
+    i32 as sinty_controller_set_list {
+    // SAFETY: the caller keeps the list and its values live for the callback.
+    unsafe {
+        var node = list
+        var changed i32 = 0
+        while !isNull(node) {
+            const value = (*node).Data
+            const time = (*value).Time
+            if time != 18446744073709551615 {
+                updatePoint(store, time, (*value).Value)
+                changed = 1
+            }
+            node = nextValueNode(node)
+        }
+        return changed
+    }
+}
+
+fn detachPoint(fields TimedStore, time u64) *ControlPoint {
+    // SAFETY: the caller holds the lock and the copy survives removal.
+    unsafe {
+        const sequence = *fields.Sequence
+        if isNull(sequence) return null<*ControlPoint>()
+        const it = lookupPoint(sequence, time, CompareTime)
+        if isNull(it) return null<*ControlPoint>()
+        const point = duplicatePoint(sequencePoint(it))
+        removePoint(it)
+        const count = fields.Count
+        const cache = fields.Cache
+        *count = *count - 1
+        *cache = 0
+        return point
+    }
+}
+
+extern c fn UnsetControllerPoint(store *const TimedStore, time u64)
+    i32 as sinty_controller_unset_point {
+    // SAFETY: the signal borrows the detached copy after the lock is released.
+    unsafe {
+        const fields = *store
+        lockPoints(fields.Lock)
+        const point = detachPoint(fields, time)
+        unlockController(fields.Lock)
+        if isNull(point) return 0
+        emitPoint(fields.Object, fields.Removed, point)
+        releasePoint(point)
+    }
+    1
+}
+
+extern c fn ClearLocked(store *const TimedStore) void as sinty_controller_clear_locked {
+    // SAFETY: the caller holds the lock when clearing the source.
+    unsafe {
+        const fields = *store
+        const sequence = *fields.Sequence
+        if !isNull(sequence) { freePoints(sequence) }
+        const list = fields.Sequence
+        const count = fields.Count
+        const cache = fields.Cache
+        *list = null<*void>()
+        *count = 0
+        *cache = 0
+    }
+}
+
+extern c fn ClearControllerPoints(store *const TimedStore)
+    void as sinty_controller_clear_points {
+    // SAFETY: the lock spans the destruction of the current sequence.
+    unsafe {
+        const lock = (*store).Lock
+        lockPoints(lock)
+        ClearLocked(store)
+        unlockController(lock)
+    }
+}
+
+extern c fn AllControllerPoints(store *const TimedStore) *void as sinty_controller_get_all {
+    // SAFETY: the list nodes are owned by the caller and point at borrowed entries.
+    unsafe {
+        const fields = *store
+        var queue = PointQueue { Head = null<*void>() Tail = null<*void>() }
+        lockPoints(fields.Lock)
+        const sequence = *fields.Sequence
+        if !isNull(sequence) {
+            var it = sequenceBegin(sequence)
+            while sequenceEnd(it) == 0 {
+                pushPoint(&queue, sequencePoint(it))
+                it = sequenceNext(it)
+            }
+        }
+        unlockController(fields.Lock)
+        return queue.Head
+    }
+}
+
+fn snapshotPoints(sequence *void, count usize) *TimedValue {
+    // SAFETY: count matches the locked sequence and the returned array is owned.
+    unsafe {
+        if count == 0 || isNull(sequence) return null<*TimedValue>()
+        const values = allocateValues(count, 16)
+        var it = sequenceBegin(sequence)
+        var i usize = 0
+        while i < count {
+            const source = sequencePoint(it)
+            const output = values + i
+            *output = TimedValue { Time = (*source).Time Value = (*source).Value }
+            it = sequenceNext(it)
+            i += 1
+        }
+        return values
+    }
+}
+
+extern c fn ListControllerPoints(store *const TimedStore, count *usize)
+    *TimedValue as sinty_controller_list_points {
+    // SAFETY: count is a validated output and the lock protects the snapshot.
+    unsafe {
+        const fields = *store
+        lockPoints(fields.Lock)
+        const n = usize.From(*fields.Count) else { panic("negative control point count") }
+        const result = snapshotPoints(*fields.Sequence, n)
+        if isNull(result) {
+            *count = 0
+        } else {
+            *count = n
+        }
+        unlockController(fields.Lock)
+        return result
+    }
+}
