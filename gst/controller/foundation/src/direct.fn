@@ -30,6 +30,11 @@ extern c fn indexValue(values *void, i usize) *void as sinty_controller_index_va
 extern c fn setBindingProperty(object *void, name *const u8, value *void) void
     as g_object_set_property
 
+extern c fn InitializeDirectValue(last *f64) void as sinty_controller_initialize_direct_value {
+    // SAFETY: the instance owns the writable last-value slot.
+    unsafe { *last = 1.7976931348623157e308 }
+}
+
 extern c fn readDirectSync(binding *void, &state DirectSyncState)
     i32 as sinty_controller_read_direct_sync
 

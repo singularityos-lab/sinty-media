@@ -1,12 +1,13 @@
 #include <dlfcn.h>
 #include <gst/gst.h>
-#include <gst/controller/gstdirectcontrolbinding.h>
 #include <gst/controller/gstproxycontrolbinding.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "binding-layout.h"
 
 int64_t sinty_controller_truncate_binding_signed(double value)
 {
@@ -127,27 +128,11 @@ gboolean sinty_controller_has_binding_spec(const GstControlBinding *binding)
 	return binding->pspec != NULL;
 }
 
-typedef struct {
-	GstDirectControlBinding *self;
-	GstControlSource *source;
-	const char *property;
-	GValue *current;
-	double *last;
-	GstDirectControlBindingConvertGValue box;
-} DirectSyncState;
-
 gboolean sinty_controller_read_direct_sync(GstDirectControlBinding *binding, DirectSyncState *state)
 {
 	if (binding->parent.pspec == NULL)
 		return FALSE;
 
-	*state = (DirectSyncState) {
-		.self = binding,
-		.source = binding->cs,
-		.property = binding->parent.name,
-		.current = &binding->cur_value,
-		.last = &binding->last_value,
-		.box = binding->convert_g_value,
-	};
+	*state = direct_sync_state(binding);
 	return TRUE;
 }

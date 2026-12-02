@@ -14,7 +14,7 @@ const libs = [_]Lib{
     .{ .name = "gsttag-1.0", .root = "gst/tag.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "zlib" }, .deps = &.{} },
     .{ .name = "gstaudio-1.0", .root = "gst/audio.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-tag-1.0", "m" }, .deps = &.{} },
     .{ .name = "gstapp-1.0", .root = "gst/app.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0" }, .deps = &.{} },
-    .{ .name = "gstcontroller-1.0", .root = "gst/controller.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "m" }, .deps = &.{} },
+    .{ .name = "gstcontroller-1.0", .root = null, .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "m" }, .deps = &.{} },
     .{ .name = "gstnet-1.0", .root = "gst/net.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gio-2.0", "gstreamer-1.0" }, .deps = &.{} },
     .{ .name = "gstriff-1.0", .root = null, .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-audio-1.0", "gstreamer-tag-1.0" }, .deps = &.{} },
     .{ .name = "gstrtp-1.0", .root = "gst/rtp.zig", .system = &.{ "glib-2.0", "gobject-2.0", "gstreamer-1.0", "gstreamer-base-1.0" }, .deps = &.{} },
@@ -202,6 +202,7 @@ pub fn build(b: *std.Build) void {
             root.addObjectFile(controller_out.path(b, "lib/libsinty_controller.a"));
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/math.c") });
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/binding.c") });
+            root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/binding-classes.c"), .flags = &.{"-fno-lto"} });
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/types.c") });
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/sources.c"), .flags = &.{"-fno-lto"} });
         }
@@ -240,15 +241,8 @@ pub fn build(b: *std.Build) void {
             tm.addObjectFile(fft_out.path(b, "lib/libsinty_fft.a"));
             tm.addCSourceFile(.{ .file = b.path(fft_path ++ "/native/convert.c") });
         }
-        if (controller) {
-            tm.addObjectFile(controller_out.path(b, "lib/libsinty_controller.a"));
-            tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/math.c") });
-            tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/binding.c") });
-            tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/types.c") });
-            tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/sources.c"), .flags = &.{"-fno-lto"} });
-        }
         const t = b.addTest(.{ .root_module = tm, .use_llvm = true });
-        if (fft or controller) t.lto = .thin;
+        if (fft) t.lto = .thin;
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
 

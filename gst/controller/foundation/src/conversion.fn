@@ -85,8 +85,9 @@ extern c fn BindingFloat(
     }
 }
 
-extern c fn BindingDouble(sample f64, lower f64, upper f64) f64
+extern c fn BindingDouble(absolute i32, sample f64, lower f64, upper f64) f64
     as sinty_controller_binding_double {
+    if absolute != 0 return sample
     const s = boundUnit(sample)
     lower * (1.0 - s) + upper * s
 }
