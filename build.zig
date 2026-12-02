@@ -203,6 +203,7 @@ pub fn build(b: *std.Build) void {
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/math.c") });
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/binding.c") });
             root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/types.c") });
+            root.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/sources.c"), .flags = &.{"-fno-lto"} });
         }
         const lib = b.addLibrary(.{
             .name = l.name,
@@ -244,6 +245,7 @@ pub fn build(b: *std.Build) void {
             tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/math.c") });
             tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/binding.c") });
             tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/types.c") });
+            tm.addCSourceFile(.{ .file = b.path(controller_path ++ "/native/sources.c"), .flags = &.{"-fno-lto"} });
         }
         const t = b.addTest(.{ .root_module = tm, .use_llvm = true });
         if (fft or controller) t.lto = .thin;

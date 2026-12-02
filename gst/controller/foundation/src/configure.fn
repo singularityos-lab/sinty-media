@@ -32,12 +32,38 @@ extern c fn ConfigureInterpolation(
     }
 }
 
-extern c fn ConfigureTrigger(lock *void, tolerance *i64, value i64)
-    void as sinty_controller_configure_trigger {
+extern c fn readTolerance(value *const void) i64 as g_value_get_int64
+extern c fn writeTolerance(value *void, input i64) void as g_value_set_int64
+
+extern c fn SetInterpolationMode(
+    setup *const InterpolationSetup,
+    choices *const SourceCallbacks,
+    value *const void
+) void as sinty_controller_set_interpolation_mode {
+    // SAFETY: the installed mode property supplies an enum GValue.
+    unsafe { ConfigureInterpolation(setup, choices, readEnum(value)) }
+}
+
+extern c fn GetInterpolationMode(mode u32, value *void)
+    void as sinty_controller_get_interpolation_mode {
+    const selected = i32.From(mode) else { panic("invalid interpolation mode") }
+    // SAFETY: the installed mode property expects an enum GValue.
+    unsafe { writeEnum(value, selected) }
+}
+
+extern c fn SetTriggerTolerance(lock *void, tolerance *i64, value *const void)
+    void as sinty_controller_set_trigger_tolerance {
     // SAFETY: the source lock protects its tolerance field.
     unsafe {
+        const input = readTolerance(value)
         lockPoints(lock)
-        *tolerance = value
+        *tolerance = input
         unlockController(lock)
     }
+}
+
+extern c fn GetTriggerTolerance(tolerance i64, value *void)
+    void as sinty_controller_get_trigger_tolerance {
+    // SAFETY: the installed tolerance property expects an int64 GValue.
+    unsafe { writeTolerance(value, tolerance) }
 }

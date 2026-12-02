@@ -136,7 +136,17 @@ extern c fn InvalidateTimedCache(source *void) void
     }
 }
 
-extern c fn ResetTimedPoints(source *void) void as sinty_controller_reset_timed_points {
-    // SAFETY: the instance finalizer already holds the source lock.
-    unsafe { clearLocked(sourceStore(source)) }
+extern c fn clearSourceCallbacks(source *void) void as sinty_controller_clear_source_callbacks
+extern c fn clearSourceLock(lock *void) void as g_mutex_clear
+
+extern c fn FinalizeTimedSource(source *void, lock *void)
+    void as sinty_controller_finalize_timed_source {
+    // SAFETY: the finalizing instance owns its lock, callback slots, and point sequence.
+    unsafe {
+        lockPoints(lock)
+        clearSourceCallbacks(source)
+        clearLocked(sourceStore(source))
+        unlockController(lock)
+        clearSourceLock(lock)
+    }
 }
