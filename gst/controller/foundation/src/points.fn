@@ -33,8 +33,6 @@ extern c fn makePointSequence() *void as sinty_controller_sequence_new
 extern c fn freePoints(sequence *void) void as g_sequence_free
 extern c fn removePoint(iterator *void) void as g_sequence_remove
 extern c fn allocatePoint() *ControlPoint as sinty_controller_allocate_point
-extern c fn duplicatePoint(point *const ControlPoint) *ControlPoint as gst_control_point_copy
-extern c fn releasePoint(point *ControlPoint) void as gst_control_point_free
 extern c fn emitPoint(object *void, signal u32, point *ControlPoint) void
     as sinty_controller_emit_point
 extern c fn pushPoint(&queue PointQueue, point *ControlPoint) void as g_queue_push_tail
@@ -133,7 +131,7 @@ fn detachPoint(fields TimedStore, time u64) *ControlPoint {
         if isNull(sequence) return null<*ControlPoint>()
         const it = lookupPoint(sequence, time, CompareTime)
         if isNull(it) return null<*ControlPoint>()
-        const point = duplicatePoint(sequencePoint(it))
+        const point = CopyControlPoint(sequencePoint(it))
         removePoint(it)
         const count = fields.Count
         const cache = fields.Cache
@@ -153,7 +151,7 @@ extern c fn UnsetControllerPoint(store *const TimedStore, time u64)
         unlockController(fields.Lock)
         if isNull(point) return 0
         emitPoint(fields.Object, fields.Removed, point)
-        releasePoint(point)
+        FreeControlPoint(point)
     }
     1
 }

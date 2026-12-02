@@ -79,6 +79,16 @@ GSequence *sinty_controller_sequence_new(void)
 	return g_sequence_new(release_point);
 }
 
+size_t sinty_controller_point_size(void)
+{
+	return sizeof(GstControlPoint);
+}
+
+void sinty_controller_release_point_memory(GstControlPoint *point)
+{
+	g_free(point);
+}
+
 GstControlPoint *sinty_controller_allocate_point(void)
 {
 	return g_new0(GstControlPoint, 1);

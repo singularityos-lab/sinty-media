@@ -9,7 +9,6 @@ comptime {
 
 const Source = c.GstControlSource;
 const Timed = c.GstTimedValueControlSource;
-const Point = c.GstControlPoint;
 const NONE: u64 = std.math.maxInt(u64);
 const NAN = std.math.nan(f64);
 
@@ -65,27 +64,12 @@ extern fn sinty_controller_lfo_sample(c.gint, *Lfo, *c.GMutex, *const LfoPriv, u
 extern fn sinty_controller_lfo_array(c.gint, *Lfo, *c.GMutex, *const LfoPriv, u64, u64, c.guint, [*c]f64) c.gboolean;
 extern fn sinty_controller_lfo_period(f64) u64;
 
-pub export fn gst_control_point_free(cp: [*c]Point) void {
-    if (!check.that(cp != null, "gst_control_point_free", "cp")) return;
-    c.g_free(cp);
-}
-
-pub export fn gst_control_point_copy(cp: [*c]Point) [*c]Point {
-    return @ptrCast(@alignCast(c.g_memdup2(cp, @sizeOf(Point))));
-}
-
-fn copyBoxed(p: c.gconstpointer) callconv(.c) c.gpointer {
-    return gst_control_point_copy(@ptrCast(@alignCast(@constCast(p))));
-}
-
-fn freeBoxed(p: c.gpointer) callconv(.c) void {
-    gst_control_point_free(@ptrCast(@alignCast(p)));
-}
+extern fn sinty_controller_register_control_point() c.GType;
 
 pub export fn gst_control_point_get_type() c.GType {
     return point_once.get(struct {
         fn f() c.GType {
-            return gtype.boxed(c.g_intern_static_string("GstControlPoint"), copyBoxed, freeBoxed);
+            return sinty_controller_register_control_point();
         }
     }.f);
 }
@@ -341,11 +325,6 @@ pub export fn gst_interpolation_control_source_get_type() c.GType {
     }.f);
 }
 
-pub export fn gst_interpolation_control_source_new() [*c]Source {
-    const cs = c.g_object_new(gst_interpolation_control_source_get_type(), null);
-    _ = c.gst_object_ref_sink(cs);
-    return @ptrCast(@alignCast(cs));
-}
 
 const TriggerPriv = extern struct { tolerance: i64 };
 
@@ -410,11 +389,6 @@ pub export fn gst_trigger_control_source_get_type() c.GType {
     }.f);
 }
 
-pub export fn gst_trigger_control_source_new() [*c]Source {
-    const cs = c.g_object_new(gst_trigger_control_source_get_type(), null);
-    _ = c.gst_object_ref_sink(cs);
-    return @ptrCast(@alignCast(cs));
-}
 
 const LfoPriv = extern struct {
     waveform: c.GstLFOWaveform,
@@ -577,10 +551,4 @@ pub export fn gst_lfo_control_source_get_type() c.GType {
             return t;
         }
     }.f);
-}
-
-pub export fn gst_lfo_control_source_new() [*c]Source {
-    const cs = c.g_object_new(gst_lfo_control_source_get_type(), null);
-    _ = c.gst_object_ref_sink(cs);
-    return @ptrCast(@alignCast(cs));
 }

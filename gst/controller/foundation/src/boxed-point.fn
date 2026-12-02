@@ -1,0 +1,38 @@
+package sinty.controller
+
+extern c fn pointSize() usize as sinty_controller_point_size
+extern c fn duplicateBox(point *const ControlPoint, size usize) *ControlPoint as g_memdup2
+extern c fn releasePointMemory(point *ControlPoint) void as sinty_controller_release_point_memory
+extern c fn warnPrecondition(domain *const u8, caller *const u8, condition *const u8)
+    void as g_return_if_fail_warning
+
+extern c fn registerPointType(
+    name *const u8,
+    copy extern c fn(*const ControlPoint) *ControlPoint,
+    free extern c fn(*ControlPoint) void
+) usize as g_boxed_type_register_static
+
+extern c fn CopyControlPoint(point *const ControlPoint) *ControlPoint as gst_control_point_copy {
+    // SAFETY: g_memdup2 handles null and receives the complete native structure size.
+    unsafe { return duplicateBox(point, pointSize()) }
+}
+
+extern c fn FreeControlPoint(point *ControlPoint) void as gst_control_point_free {
+    // SAFETY: the caller passes a point allocated by the controller.
+    unsafe {
+        if isNull(point) {
+            warnPrecondition(cString("GStreamer-Controller"), cString("gst_control_point_free"),
+                cString("cp"))
+            return
+        }
+        releasePointMemory(point)
+    }
+}
+
+extern c fn RegisterControlPoint() usize as sinty_controller_register_control_point {
+    // SAFETY: the type name and both callbacks have static lifetime.
+    unsafe {
+        return registerPointType(internStaticTypeName(cString("GstControlPoint")),
+            CopyControlPoint, FreeControlPoint)
+    }
+}

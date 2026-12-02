@@ -1,0 +1,37 @@
+package sinty.controller
+
+extern c fn constructObject(
+    typ usize,
+    count u32,
+    names **const u8,
+    values *void
+) *void as g_object_new_with_properties
+
+extern c fn sinkObject(object *void) *void as gst_object_ref_sink
+extern c fn interpolationSourceType() usize as gst_interpolation_control_source_get_type
+extern c fn triggerSourceType() usize as gst_trigger_control_source_get_type
+extern c fn lfoSourceType() usize as gst_lfo_control_source_get_type
+
+fn newControlSource(typ usize) *void {
+    // SAFETY: the source class supplies its own defaults and starts floating.
+    unsafe {
+        const source = constructObject(typ, 0, null<**const u8>(), null<*void>())
+        discard sinkObject(source)
+        return source
+    }
+}
+
+extern c fn NewInterpolationSource() *void as gst_interpolation_control_source_new {
+    // SAFETY: the native registration function returns the source GType.
+    unsafe { return newControlSource(interpolationSourceType()) }
+}
+
+extern c fn NewTriggerSource() *void as gst_trigger_control_source_new {
+    // SAFETY: the native registration function returns the source GType.
+    unsafe { return newControlSource(triggerSourceType()) }
+}
+
+extern c fn NewLfoSource() *void as gst_lfo_control_source_new {
+    // SAFETY: the native registration function returns the source GType.
+    unsafe { return newControlSource(lfoSourceType()) }
+}
