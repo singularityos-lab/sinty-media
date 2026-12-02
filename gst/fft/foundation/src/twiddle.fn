@@ -1,0 +1,49 @@
+package sinty.fft
+
+extern c fn sineNative() extern c fn(f64) f64 as sinty_fft_sine
+extern c fn floorNative(value f64) f64 as floor
+
+extern c fn Twiddles(
+    s16 *i16,
+    s32 *i32,
+    f32s *f32,
+    f64s *f64,
+    length u32,
+    inverse bool,
+    rotating bool
+) void as sinty_fft_twiddles {
+    const pi f64 = 3.14159265358979323846264338327950288
+    const l = f64.From(length)
+    const limit = length / 2 if rotating else length
+    var i u32 = 0
+    // SAFETY: the single non-null buffer spans two scalars for each complex coefficient.
+    unsafe {
+        const cosine = cosineNative()
+        const sine = sineNative()
+        while i < limit {
+            var phase = -2.0 * pi * f64.From(i) / l
+            if rotating { phase = -pi * (f64.From(i + 1) / l + 0.5) }
+            if inverse { phase *= -1.0 }
+            const real = cosine(phase)
+            const imag = sine(phase)
+            const at = usize.From(i) * 2
+            if !isNull(s16) {
+                *(s16 + at) = narrowI16(floorNative(0.5 + 32767.0 * real))
+                *(s16 + (at + 1)) = narrowI16(floorNative(0.5 + 32767.0 * imag))
+            }
+            if !isNull(s32) {
+                *(s32 + at) = narrowI32(floorNative(0.5 + 2147483647.0 * real))
+                *(s32 + (at + 1)) = narrowI32(floorNative(0.5 + 2147483647.0 * imag))
+            }
+            if !isNull(f32s) {
+                *(f32s + at) = narrowF32(real)
+                *(f32s + (at + 1)) = narrowF32(imag)
+            }
+            if !isNull(f64s) {
+                *(f64s + at) = real
+                *(f64s + (at + 1)) = imag
+            }
+            i += 1
+        }
+    }
+}

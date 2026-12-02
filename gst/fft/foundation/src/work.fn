@@ -1,0 +1,163 @@
+package sinty.fft
+
+struct Transform {
+    Context *const void
+    Size usize
+    Butterfly extern c fn(*const void, *u8, usize, usize, usize) void
+}
+
+extern c fn Permutation(factors *const usize, order *u32) void as sinty_fft_permutation {
+    arrange(order, factors, 0, 1)
+}
+
+fn arrange(order *u32, factors *const usize, source usize, stride usize) void {
+    // SAFETY: factors holds this stage's radix pair and all child pairs.
+    unsafe {
+        const p = *factors
+        const m = *(factors + 1)
+        if m == 1 {
+            writeOrder(order, p, source, stride)
+            return
+        }
+        var i usize = 0
+        while i < p {
+            arrange(order + i * m, factors + 2, source + i * stride, stride * p)
+            i += 1
+        }
+    }
+}
+
+fn writeOrder(order *u32, p usize, source usize, stride usize) void {
+    var i usize = 0
+    // SAFETY: order spans p entries and source indices fit the positive FFT length.
+    unsafe {
+        while i < p {
+            const item = u32.From(source + i * stride) else { panic("FFT index out of range") }
+            *(order + i) = item
+            i += 1
+        }
+    }
+}
+
+fn lastStage(factors *const usize) usize {
+    var at usize = 0
+    // SAFETY: the final factor pair has one as its second member.
+    unsafe {
+        while *(factors + (at + 1)) != 1 { at += 2 }
+    }
+    at
+}
+
+fn combine(
+    &transform Transform,
+    out *u8,
+    length usize,
+    factors *const usize
+) void {
+    var at = lastStage(factors)
+    const apply = transform.Butterfly
+    // SAFETY: each factor pair partitions the output into disjoint contiguous ranges.
+    unsafe {
+        while true {
+            const p = *(factors + at)
+            const m = *(factors + (at + 1))
+            const stride = length / (p * m)
+            const bytes = p * m * transform.Size
+            var i usize = 0
+            while i < stride {
+                apply(transform.Context, out + i * bytes, stride, m, p)
+                i += 1
+            }
+            if at == 0 return
+            at -= 2
+        }
+    }
+}
+
+extern c fn Work(
+    out *u8,
+    factors *const usize,
+    length usize,
+    width usize,
+    context *const void,
+    butterfly extern c fn(*const void, *u8, usize, usize, usize) void
+) void as sinty_fft_work {
+    var transform = Transform { Context = context Size = width Butterfly = butterfly }
+    combine(&transform, out, length, factors)
+}
+
+extern c fn GatherI16(
+    out *i16,
+    input *const i16,
+    length usize,
+    order *const u32
+) void as sinty_fft_gather_i16 {
+    var i usize = 0
+    // SAFETY: the live disjoint buffers each span length pairs of samples.
+    unsafe {
+        while i < length {
+            const src = usize.From(*(order + i)) * 2
+            const dst = i * 2
+            *(out + dst) = *(input + src)
+            *(out + (dst + 1)) = *(input + (src + 1))
+            i += 1
+        }
+    }
+}
+
+extern c fn GatherI32(
+    out *i32,
+    input *const i32,
+    length usize,
+    order *const u32
+) void as sinty_fft_gather_i32 {
+    var i usize = 0
+    // SAFETY: the live disjoint buffers each span length pairs of samples.
+    unsafe {
+        while i < length {
+            const src = usize.From(*(order + i)) * 2
+            const dst = i * 2
+            *(out + dst) = *(input + src)
+            *(out + (dst + 1)) = *(input + (src + 1))
+            i += 1
+        }
+    }
+}
+
+extern c fn GatherF32(
+    out *f32,
+    input *const f32,
+    length usize,
+    order *const u32
+) void as sinty_fft_gather_f32 {
+    var i usize = 0
+    // SAFETY: the live disjoint buffers each span length pairs of samples.
+    unsafe {
+        while i < length {
+            const src = usize.From(*(order + i)) * 2
+            const dst = i * 2
+            *(out + dst) = *(input + src)
+            *(out + (dst + 1)) = *(input + (src + 1))
+            i += 1
+        }
+    }
+}
+
+extern c fn GatherF64(
+    out *f64,
+    input *const f64,
+    length usize,
+    order *const u32
+) void as sinty_fft_gather_f64 {
+    var i usize = 0
+    // SAFETY: the live disjoint buffers each span length pairs of samples.
+    unsafe {
+        while i < length {
+            const src = usize.From(*(order + i)) * 2
+            const dst = i * 2
+            *(out + dst) = *(input + src)
+            *(out + (dst + 1)) = *(input + (src + 1))
+            i += 1
+        }
+    }
+}

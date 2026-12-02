@@ -1,11 +1,33 @@
 const std = @import("std");
 const c = @import("../c.zig").c;
-const libm = @import("../libm.zig");
 
 extern fn sinty_fft_factor(n: usize, out: *[64]usize) void;
 
-const PI: f64 = 3.141592653589793238462643383279502884197169399375105820974944;
-const PI_R: f64 = 3.14159265358979323846264338327;
+extern fn sinty_fft_twiddles(
+    s16: ?[*]i16,
+    s32: ?[*]i32,
+    f32s: ?[*]f32,
+    f64s: ?[*]f64,
+    length: c_uint,
+    inverse: bool,
+    rotating: bool,
+) void;
+
+extern fn sinty_fft_permutation(factors: *const [64]usize, order: [*]u32) void;
+
+extern fn sinty_fft_work(
+    out: [*]u8,
+    factors: *const [64]usize,
+    length: usize,
+    width: usize,
+    context: *const anyopaque,
+    butterfly: *const fn (*const anyopaque, [*]u8, usize, usize, usize) callconv(.c) void,
+) void;
+
+extern fn sinty_fft_gather_i16(out: [*]i16, input: [*]const i16, count: usize, order: [*]const u32) void;
+extern fn sinty_fft_gather_i32(out: [*]i32, input: [*]const i32, count: usize, order: [*]const u32) void;
+extern fn sinty_fft_gather_f32(out: [*]f32, input: [*]const f32, count: usize, order: [*]const u32) void;
+extern fn sinty_fft_gather_f64(out: [*]f64, input: [*]const f64, count: usize, order: [*]const u32) void;
 
 pub fn Fft(comptime T: type) type {
     return struct {
@@ -20,6 +42,7 @@ pub fn Fft(comptime T: type) type {
             nfft: usize,
             inverse: bool,
             factors: [64]usize,
+            order: [*]u32,
             twiddles: []Cpx,
             tmp: []Cpx,
             super: []Cpx,
@@ -88,9 +111,15 @@ pub fn Fft(comptime T: type) type {
             return @floatCast(@as(f64, x) * 0.5);
         }
 
-        fn cexp(phase: f64) Cpx {
-            if (fixed) return .{ .r = @intFromFloat(c.floor(0.5 + @as(f64, @floatFromInt(SMAX)) * libm.cos(phase))), .i = @intFromFloat(c.floor(0.5 + @as(f64, @floatFromInt(SMAX)) * libm.sin(phase))) };
-            return .{ .r = @floatCast(libm.cos(phase)), .i = @floatCast(libm.sin(phase)) };
+        fn twiddle(out: [*]Cpx, length: usize, inverse: bool, rotating: bool) void {
+            const n: c_uint = @intCast(length);
+            switch (T) {
+                i16 => sinty_fft_twiddles(@ptrCast(out), null, null, null, n, inverse, rotating),
+                i32 => sinty_fft_twiddles(null, @ptrCast(out), null, null, n, inverse, rotating),
+                f32 => sinty_fft_twiddles(null, null, @ptrCast(out), null, n, inverse, rotating),
+                f64 => sinty_fft_twiddles(null, null, null, @ptrCast(out), n, inverse, rotating),
+                else => unreachable,
+            }
         }
 
         fn bfly2(out: [*]Cpx, stride: usize, st: *const State, m: usize) void {
@@ -242,22 +271,9 @@ pub fn Fft(comptime T: type) type {
             }
         }
 
-        fn work(out_beg: [*]Cpx, input: [*]const Cpx, stride: usize, factors: []const usize, st: *const State) void {
-            const p = factors[0];
-            const m = factors[1];
-            var f = input;
-            if (m == 1) {
-                for (0..p * m) |j| {
-                    out_beg[j] = f[0];
-                    f += stride;
-                }
-            } else {
-                var j: usize = 0;
-                while (j < p * m) : (j += m) {
-                    work(out_beg + j, f, stride * p, factors[2..], st);
-                    f += stride;
-                }
-            }
+        fn butterfly(context: *const anyopaque, bytes: [*]u8, stride: usize, m: usize, p: usize) callconv(.c) void {
+            const st: *const State = @ptrCast(@alignCast(context));
+            const out_beg: [*]Cpx = @ptrCast(@alignCast(bytes));
             switch (p) {
                 2 => bfly2(out_beg, stride, st, m),
                 3 => bfly3(out_beg, stride, st, m),
@@ -267,13 +283,25 @@ pub fn Fft(comptime T: type) type {
             }
         }
 
+        fn transform(st: *const State, input: [*]const Cpx, out: [*]Cpx) void {
+            const gather = switch (T) {
+                i16 => sinty_fft_gather_i16,
+                i32 => sinty_fft_gather_i32,
+                f32 => sinty_fft_gather_f32,
+                f64 => sinty_fft_gather_f64,
+                else => unreachable,
+            };
+            gather(@ptrCast(out), @ptrCast(input), st.nfft, st.order);
+            sinty_fft_work(@ptrCast(out), &st.factors, st.nfft, @sizeOf(Cpx), st, butterfly);
+        }
+
         pub fn complexFft(st: *const State, input: [*]const Cpx, out: [*]Cpx) void {
             if (@intFromPtr(input) == @intFromPtr(out)) {
                 const tmp: [*]Cpx = @ptrCast(@alignCast(c.g_malloc(@sizeOf(Cpx) * st.nfft)));
                 defer c.g_free(tmp);
-                work(tmp, input, 1, &st.factors, st);
+                transform(st, input, tmp);
                 @memcpy(out[0..st.nfft], tmp[0..st.nfft]);
-            } else work(out, input, 1, &st.factors, st);
+            } else transform(st, input, out);
         }
 
         pub fn init(st: *State, len: usize, inverse: bool) void {
@@ -285,20 +313,15 @@ pub fn Fft(comptime T: type) type {
             st.tmp = st.twiddles[n .. n + n];
             st.super = st.twiddles[n + n .. n + n + n / 2 + 1];
             st.twiddles = st.twiddles[0..n];
-            for (0..n) |i| {
-                var phase = -2.0 * PI * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n));
-                if (inverse) phase *= -1;
-                st.twiddles[i] = cexp(phase);
-            }
+            twiddle(st.twiddles.ptr, n, inverse, false);
             sinty_fft_factor(n, &st.factors);
-            for (0..n / 2) |i| {
-                var phase = -PI_R * (@as(f64, @floatFromInt(i + 1)) / @as(f64, @floatFromInt(n)) + 0.5);
-                if (inverse) phase *= -1;
-                st.super[i] = cexp(phase);
-            }
+            st.order = @ptrCast(@alignCast(c.g_malloc_n(n, @sizeOf(u32))));
+            sinty_fft_permutation(&st.factors, st.order);
+            twiddle(st.super.ptr, n, inverse, true);
         }
 
         pub fn deinit(st: *State) void {
+            c.g_free(st.order);
             c.g_free(st.twiddles.ptr);
         }
 

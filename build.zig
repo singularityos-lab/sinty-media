@@ -125,7 +125,7 @@ pub fn build(b: *std.Build) void {
     fft_build.addArg(b.fmt("FOUNDATION={s}", .{foundation}));
     nativeTarget(b, fft_build, target);
     const fft_inputs = [_][]const u8{
-        "Makefile", "foundation.package", "foundation.lock", "src/length.fn", "src/window.fn",
+        "Makefile", "foundation.package", "foundation.lock", "src/length.fn", "src/window.fn", "src/twiddle.fn", "src/work.fn",
     };
     for (fft_inputs) |file| fft_build.addFileInput(b.path(b.pathJoin(&.{ fft_path, file })));
     fft_build.addFileInput(b.path("tools/foundation-cc.sh"));
